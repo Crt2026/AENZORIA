@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.aenzoria/
+dist/
+build/
+*.spec
+*.log
+.DS_Store
+Thumbs.db

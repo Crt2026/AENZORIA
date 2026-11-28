@@ -1,0 +1,10 @@
+PySide6
+psutil
+pycaw
+comtypes
+pyttsx3
+SpeechRecognition
+pypdf
+winsdk
+python-dotenv
+requests
