@@ -1,0 +1,6 @@
+{
+  "name": "AENZORIA",
+  "description": "Asistente de IA flotante estilo notch con mascota interactiva, música con letras sincronizadas, Pomodoro, agua, estante de archivos, tareas y Gemini.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

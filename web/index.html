@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="es" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Descargar AENZORIA 1.5.2 — Windows 10/11 (64-bit)</title>
+    <meta
+      name="description"
+      content="Descarga oficial de AENZORIA 1.5.2 para Windows 10 y Windows 11 (64-bit). Asistente flotante estilo Dynamic Island con mascota robot-gato neón, música SMTC/Spotify, letras dinámicas y Gemini."
+    />
+    <link rel="icon" type="image/png" href="/assets/aenzoria_icono.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background-color: #07070b;
+        background-image:
+          radial-gradient(ellipse 70% 45% at 50% 0%, rgba(124, 92, 255, 0.16), transparent 70%),
+          radial-gradient(ellipse 45% 35% at 78% 12%, rgba(56, 189, 248, 0.1), transparent 70%);
+        color: #f4f4f8;
+        font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 32px 20px;
+      }
+      .shell {
+        width: 100%;
+        max-width: 720px;
+        border-radius: 28px;
+        background: rgba(15, 16, 24, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        box-shadow: 0 32px 90px rgba(0, 0, 0, 0.72);
+        backdrop-filter: blur(20px);
+        padding: 36px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 24px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .brand img {
+        width: 52px;
+        height: 52px;
+        object-fit: contain;
+        filter: drop-shadow(0 6px 16px rgba(56, 189, 248, 0.35));
+      }
+      .brand h1 {
+        margin: 0;
+        font-family: 'Plus Jakarta Sans', sans-serif;
+        font-size: 24px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .brand p {
+        margin: 2px 0 0;
+        font-size: 13px;
+        color: #a1a1aa;
+      }
+      .os-tag {
+        font-size: 12px;
+        font-weight: 500;
+        color: #e4e4e7;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 10px;
+        padding: 6px 12px;
+        white-space: nowrap;
+      }
+      .os-tag.detected {
+        color: #7dd3fc;
+        border-color: rgba(56, 189, 248, 0.32);
+        background: rgba(56, 189, 248, 0.1);
+      }
+      .desc {
+        margin: 0 0 24px;
+        font-size: 14px;
+        line-height: 1.6;
+        color: #b4b4c0;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+      }
+      .download-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 14px 24px;
+        border-radius: 14px;
+        border: 0;
+        background: linear-gradient(135deg, #38bdf8 0%, #7c5cff 100%);
+        color: #ffffff;
+        font-family: 'Plus Jakarta Sans', sans-serif;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        text-decoration: none;
+        box-shadow: 0 12px 32px rgba(124, 92, 255, 0.35);
+        transition: transform 140ms ease, filter 140ms ease;
+      }
+      .download-btn:hover {
+        filter: brightness(1.08);
+        transform: translateY(-1px);
+      }
+      .download-btn:active {
+        transform: scale(0.97);
+      }
+      .meta-inline {
+        font-size: 12px;
+        color: #9ca3af;
+      }
+      .security-notice {
+        margin-top: 18px;
+        padding: 12px 16px;
+        border-radius: 14px;
+        background: rgba(245, 166, 35, 0.1);
+        border: 1px solid rgba(245, 166, 35, 0.3);
+        color: #fde68a;
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .hash-card {
+        margin-top: 20px;
+        padding: 18px;
+        border-radius: 18px;
+        background: #090a10;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      .hash-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 10px;
+      }
+      .hash-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: #d4d4d8;
+      }
+      .copy-btn {
+        padding: 6px 12px;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.06);
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .copy-btn:hover {
+        background: rgba(255, 255, 255, 0.14);
+      }
+      .hash-code {
+        margin: 0;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        color: #7dd3fc;
+        word-break: break-all;
+        user-select: all;
+      }
+      .hint {
+        margin-top: 12px;
+        font-size: 11px;
+        color: #71717a;
+      }
+      .footer {
+        margin-top: 22px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(255, 255, 255, 0.07);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        font-size: 12px;
+        color: #71717a;
+      }
+      .footer a {
+        color: #a1a1aa;
+        text-decoration: none;
+      }
+      .footer a:hover {
+        color: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="header">
+        <div class="brand">
+          <img src="/assets/aenzoria_icono.png" alt="AENZORIA" />
+          <div>
+            <h1>AENZORIA 1.5.2</h1>
+            <p>Asistente flotante estilo Aenzoria para escritorio</p>
+          </div>
+        </div>
+        <div id="os-badge" class="os-tag">Windows 10/11 · 64-bit</div>
+      </div>
+
+      <p class="desc">
+        Instalador oficial de escritorio para Windows con acceso directo en el Escritorio y Menú Inicio, actualizaciones limpias y el paquete completo de AENZORIA (mascota robot-gato neón interactiva, control universal de música SMTC/Spotify con Dynamic Lyrics, Shelf, Pomodoro, To-Do, Google Calendar/Gmail y Gemini).
+      </p>
+
+      <div class="actions">
+        <a
+          id="download-cta"
+          href="/download/AENZORIA-1.5.2-win.zip"
+          download="AENZORIA-1.5.2-win.zip"
+          class="download-btn"
+        >
+          <span>Descargar AENZORIA 1.5.2 (.zip)</span>
+        </a>
+        <a
+          href="/download/AENZORIA-1.5.2-proyecto.zip"
+          download="AENZORIA-1.5.2-proyecto.zip"
+          class="copy-btn"
+          style="padding: 13px 18px; border-radius: 14px; text-decoration: none; font-size: 13px; font-weight: 600;"
+        >
+          Descargar Proyecto + COMPILAR_AENZORIA.bat (.zip)
+        </a>
+        <span id="release-meta" class="meta-inline">
+          Contiene AENZORIASetup.exe · Windows 10/11 (x64)
+        </span>
+      </div>
+
+      <div id="build-notice" class="hint" style="display: none; color: #bae6fd;"></div>
+
+      <div class="security-notice" role="note">
+        <span>🛡️</span>
+        <span>Descarga AENZORIA únicamente desde esta página.</span>
+      </div>
+
+      <section class="hash-card" aria-label="Verificación SHA-256">
+        <div class="hash-top">
+          <div class="hash-label">
+            SHA-256 de AENZORIASetup.exe — AENZORIA 1.5.2 (dentro del archivo ZIP):
+          </div>
+          <button id="copy-hash-btn" type="button" class="copy-btn">
+            Copiar hash
+          </button>
+        </div>
+        <p id="sha-value" class="hash-code">Cargando verificación SHA-256…</p>
+        <div class="hint">
+          En PowerShell puedes comprobarlo con:
+          <code>Get-FileHash .\AENZORIASetup.exe -Algorithm SHA256</code>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <span>AENZORIA Version 1.5.2 · Crt2026</span>
+        <div style="display: flex; gap: 16px;">
+          <a href="/">Abrir espacio web</a>
+          <a href="https://github.com/Crt2026/AENZORIA" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </footer>
+    </main>
+
+    <script>
+      (function () {
+        var osEl = document.getElementById('os-badge');
+        var ua = navigator.userAgent || '';
+        var isWin = /Windows/i.test(ua);
+        var is64 = /Win64|x64|WOW64|x86_64/i.test(ua);
+        if (navigator.userAgentData && navigator.userAgentData.platform) {
+          isWin = /Windows/i.test(navigator.userAgentData.platform);
+        }
+        if (isWin && is64) {
+          osEl.textContent = 'Detectado: Windows 10/11 (64-bit) compatible';
+          osEl.classList.add('detected');
+        } else if (isWin) {
+          osEl.textContent = 'Windows detectado · Requiere 64-bit';
+        } else {
+          osEl.textContent = 'Paquete para Windows 10/11 (64-bit)';
+        }
+
+        var currentHash = '';
+        var shaEl = document.getElementById('sha-value');
+        var metaEl = document.getElementById('release-meta');
+        var noticeEl = document.getElementById('build-notice');
+        var ctaEl = document.getElementById('download-cta');
+        var copyBtn = document.getElementById('copy-hash-btn');
+
+        fetch('/api/release')
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data && data.sha256) {
+              currentHash = data.sha256;
+              shaEl.textContent = data.sha256;
+            } else {
+              shaEl.textContent = 'Pendiente de compilación — ejecuta "npm run release:win" en Windows para generar release/AENZORIASetup.exe y SHA256.txt.';
+            }
+            if (data && data.available && data.zipBytes) {
+              var mb = (data.zipBytes / (1024 * 1024)).toFixed(1);
+              metaEl.textContent = 'AENZORIA-1.5.2-win.zip (' + mb + ' MB) · Contiene AENZORIASetup.exe';
+            } else {
+              ctaEl.href = '/download/AENZORIA-1.5.2-proyecto.zip';
+              ctaEl.download = 'AENZORIA-1.5.2-proyecto.zip';
+              ctaEl.textContent = 'Descargar AENZORIA 1.5.2 para PC (.zip)';
+              metaEl.textContent = 'Incluye ABRIR_AENZORIA.bat y COMPILAR_AENZORIA.bat · Windows 10/11 (x64)';
+              noticeEl.style.display = 'block';
+              noticeEl.textContent = 'Descomprime el ZIP en tu PC y abre COMPILAR_AENZORIA.bat para generar AENZORIASetup.exe, o ABRIR_AENZORIA.bat para iniciarlo al instante.';
+            }
+          })
+          .catch(function () {
+            ctaEl.href = '/download/AENZORIA-1.5.2-proyecto.zip';
+            ctaEl.download = 'AENZORIA-1.5.2-proyecto.zip';
+            shaEl.textContent = 'Ejecuta COMPILAR_AENZORIA.bat en Windows para generar AENZORIASetup.exe y su hash SHA-256.';
+          });
+
+        copyBtn.addEventListener('click', function () {
+          if (!currentHash) return;
+          navigator.clipboard.writeText(currentHash).then(function () {
+            copyBtn.textContent = '¡Hash copiado!';
+            setTimeout(function () {
+              copyBtn.textContent = 'Copiar hash';
+            }, 1800);
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>
