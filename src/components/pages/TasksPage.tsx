@@ -201,7 +201,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
             <div className="h-full flex flex-col items-center justify-center text-center px-4">
               <p className="text-xs text-zinc-400">
                 No hay tareas pendientes. Pulsa{' '}
-                <span className="text-white font-medium">Add Task</span> y usa{' '}
+                <span className="text-white font-medium">Add</span> y usa{' '}
                 <span className="font-mono text-zinc-300">@18:30</span> para
                 recordatorios.
               </p>

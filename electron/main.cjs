@@ -310,9 +310,10 @@ function computeWindowBounds(mode, options = {}) {
       ? Math.min(Math.max(360, Math.round(options.width || 420) + 4), workArea.width)
       : Math.min(Math.max(190, Math.round(options.width || 210) + 4), workArea.width);
 
+  const hudExtra = mode === 'expanded' && options.hud ? 78 : 0;
   const height =
     mode === 'expanded'
-      ? Math.min(Math.max(190, Math.round(options.height || 215) + topPad + 4), workArea.height)
+      ? Math.min(Math.max(190, Math.round(options.height || 215) + topPad + 4 + hudExtra), workArea.height)
       : Math.min(Math.max(36, Math.round(options.height || 38) + topPad), workArea.height);
 
   const pos = options.pos || 'Centro';
@@ -454,11 +455,11 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
-      if (
-        parsed.hostname.endsWith('google.com') ||
-        parsed.hostname.endsWith('firebaseapp.com') ||
-        parsed.hostname.endsWith('spotify.com')
-      ) {
+      const h = parsed.hostname.toLowerCase();
+      const allowedHost = ['google.com', 'firebaseapp.com', 'spotify.com'].some(
+        (d) => h === d || h.endsWith(`.${d}`)
+      );
+      if (parsed.protocol === 'https:' && allowedHost) {
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
@@ -491,7 +492,11 @@ function createWindow() {
 function createTray() {
   const iconPath = resolveAssetPath('assets', 'aenzoria_icono.png');
   const iconImg = nativeImage.createFromPath(iconPath);
-  tray = new Tray(iconImg.isEmpty() ? undefined : iconImg.resize({ width: 16, height: 16 }));
+  tray = new Tray(
+    iconImg.isEmpty()
+      ? nativeImage.createEmpty()
+      : iconImg.resize({ width: 16, height: 16 })
+  );
   tray.setToolTip('AENZORIA — Dynamic Island Desktop');
 
   const sendAction = (action) => {
@@ -593,7 +598,7 @@ function registerIpc() {
 
   ipcMain.handle('smtc:control', (_event, payload) => {
     const action = String(payload?.command || '');
-    if (!['playPause', 'next', 'prev', 'seek', 'shuffle', 'repeat'].includes(action)) {
+    if (!['playPause', 'play', 'pause', 'next', 'prev', 'seek', 'shuffle', 'repeat', 'refresh'].includes(action)) {
       return false;
     }
     const rawVal = payload?.value;
@@ -769,7 +774,9 @@ function registerIpc() {
       fs.mkdirSync(dir, { recursive: true });
       const match = String(dataUrl || '').match(/^data:image\/[a-zA-Z0-9+]+;base64,(.+)$/);
       if (!match) return null;
-      const target = path.join(dir, safeName);
+      const target = path.resolve(dir, safeName);
+      const resolvedDir = path.resolve(dir) + path.sep;
+      if (!target.startsWith(resolvedDir)) return null;
       fs.writeFileSync(target, Buffer.from(match[1], 'base64'));
       return target;
     } catch {
@@ -820,10 +827,18 @@ function registerIpc() {
           const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${activePort}`);
           if (reqUrl.pathname === '/oauth2token' && req.method === 'POST') {
             let body = '';
+            let tooLarge = false;
             req.on('data', (c) => {
               body += c;
+              if (body.length > 16384 && !tooLarge) {
+                tooLarge = true;
+                res.writeHead(413, { 'Content-Type': 'application/json' });
+                res.end('{"error":"payload_too_large"}');
+                req.destroy();
+              }
             });
             req.on('end', () => {
+              if (tooLarge) return;
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end('{"ok":true}');
               if (!settled) {
@@ -832,6 +847,9 @@ function registerIpc() {
                 activeLoopbackServers.delete(prevKey);
                 server.closeAllConnections?.();
                 server.close();
+                if (mainWindow && !mainWindow.isDestroyed()) {
+                  mainWindow.show();
+                }
                 resolve({
                   url: `http://127.0.0.1:${activePort}${callbackPath}#${body}`,
                 });
@@ -845,9 +863,12 @@ function registerIpc() {
             callbackPath.replace(/\/+$/, '')
           ) {
             if (reqUrl.searchParams.has('code') || reqUrl.searchParams.has('error')) {
+              const hasErr = reqUrl.searchParams.has('error');
               res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
               res.end(
-                '<!doctype html><html><body style="background:#07070b;color:#f4f4f8;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh"><h3>AENZORIA conectada. Ya puedes volver a la app y cerrar esta pestaña.</h3></body></html>'
+                hasErr
+                  ? '<!doctype html><html><body style="background:#07070b;color:#f4f4f8;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh"><h3>Inicio de sesión cancelado o con error. Puedes cerrar esta pestaña y volver a AENZORIA.</h3></body></html>'
+                  : '<!doctype html><html><body style="background:#07070b;color:#f4f4f8;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh"><h3>AENZORIA conectada. Ya puedes volver a la app y cerrar esta pestaña.</h3></body></html>'
               );
               if (!settled) {
                 settled = true;

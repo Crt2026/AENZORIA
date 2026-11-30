@@ -183,7 +183,7 @@ export default function App() {
   const [typingText, setTypingText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [listening, setListening] = useState(false);
-  const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
 
   // Audio player (relaxed polling when collapsed; keeps 1s lyrics sync while playing)
@@ -192,13 +192,15 @@ export default function App() {
     player.track,
     player.positionSec,
     config.lyrics_on,
-    config.lyrics_offset
+    config.lyrics_offset,
+    player.playing
   );
   const [ambientColors, setAmbientColors] = useState<DominantColors>({
     primary: '#ff4d6d',
     secondary: '#7c5cff',
   });
   const [spotifyAuthBusy, setSpotifyAuthBusy] = useState(false);
+  const [spotifyNotice, setSpotifyNotice] = useState<string | null>(null);
   const dockHoverTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -238,6 +240,9 @@ export default function App() {
   const hasHwSnapRef = useRef(false);
   const prevHwSnapRef = useRef<SystemHardwareState | null>(null);
   const notchCardRef = useRef<HTMLDivElement | null>(null);
+  const prevMuteVolumeRef = useRef<number>(75);
+  const speakFallbackTimerRef = useRef<number | null>(null);
+  const lastWaterRemindRef = useRef<number>(0);
 
   // Hover open/close timers
   const hoverTimerRef = useRef<number | null>(null);
@@ -298,6 +303,7 @@ export default function App() {
             pos: config.pos,
             style: config.style,
             monitor: config.monitor,
+            hud: hudShowing,
           });
         } else if (hudShowing) {
           electron.setNotchBounds('compact', {
@@ -409,15 +415,20 @@ export default function App() {
 
   const handleConnectSpotifyFromNotch = useCallback(async () => {
     if (spotifyAuthBusy) return;
+    setSpotifyNotice(null);
     setSpotifyAuthBusy(true);
     try {
       const cid = await resolveSpotifyClientId(config.spotify_client_id);
       if (!cid) {
+        const msg =
+          'Ingresa tu Client ID de Spotify Developer en Ajustes > Music and lyrics para conectar tu cuenta.';
+        setSpotifyNotice(msg);
         openSettingsTo('music');
-        showHud('Ingresa tu Spotify Client ID', undefined, '#1db954');
+        showHud('Falta tu Spotify Client ID', undefined, '#f5a623');
         return;
       }
       const profile = await player.connectSpotifyAccount(cid);
+      setSpotifyNotice(null);
       triggerHappy(2200);
       showHud(
         `Spotify: ${profile?.display_name || 'Conectado'}`,
@@ -427,6 +438,7 @@ export default function App() {
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'No se pudo conectar Spotify';
+      setSpotifyNotice(msg);
       showHud(msg, undefined, '#ef4444');
     } finally {
       setSpotifyAuthBusy(false);
@@ -472,19 +484,31 @@ export default function App() {
     if (!electron) return;
 
     if (settingsOpen || ocrOpen || pendingWorkspaceAction) {
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
       electron.setNotchBounds('overlay', { monitor: config.monitor });
       electron.setIgnoreMouseEvents(false);
       return;
     }
 
-    syncNativeBounds(expandedRef.current);
-    // Click-through enabled outside interactive Notch card without global mousemove polling
-    electron.setIgnoreMouseEvents(true, true);
+    syncNativeBounds(expandedRef.current, Boolean(hud));
+    // Re-arm click-through outside Notch whenever cursor is not currently hovering the Notch card
+    if (!notchCardRef.current?.matches(':hover')) {
+      setNotchHovered(false);
+      electron.setIgnoreMouseEvents(true, true);
+    }
   }, [
     config.monitor,
     config.notch_scale,
     config.pos,
     config.style,
+    hud,
     isElectron,
     ocrOpen,
     pendingWorkspaceAction,
@@ -492,18 +516,30 @@ export default function App() {
     syncNativeBounds,
   ]);
 
+  // Safety guard: release Electron mouse capture if window loses focus without modal overlay
+  useEffect(() => {
+    if (!isElectron) return;
+    const onBlur = () => {
+      if (settingsOpen || ocrOpen || pendingWorkspaceAction) return;
+      setNotchHovered(false);
+      window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [isElectron, ocrOpen, pendingWorkspaceAction, settingsOpen]);
+
   useEffect(() => {
     if (!isElectron || !window.aenzoriaElectron?.onDisplayUpdate) return;
     return window.aenzoriaElectron.onDisplayUpdate(() => {
-      syncNativeBounds(expandedRef.current);
+      syncNativeBounds(expandedRef.current, Boolean(hud));
     });
-  }, [isElectron, syncNativeBounds]);
+  }, [hud, isElectron, syncNativeBounds]);
 
-  // Re-sync compact Electron bounds when HUD toast toggles on/off so it never clips
+  // Re-sync Electron bounds when HUD toast toggles on/off so it never clips in compact or expanded mode
   useEffect(() => {
-    if (!isElectron || expanded || nativeBoundsExpanded) return;
+    if (!isElectron) return;
     if (settingsOpen || ocrOpen || pendingWorkspaceAction) return;
-    syncNativeBounds(false, Boolean(hud));
+    syncNativeBounds(expanded || nativeBoundsExpanded, Boolean(hud));
   }, [
     compactTargetHeight,
     compactTargetWidth,
@@ -898,57 +934,62 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [config, openOcrWithCapture, setExpandedSynced, touchActivity, updateConfig]);
 
-  // Pomodoro tick
+  // Pomodoro tick (side effects run strictly outside React state updaters)
   useEffect(() => {
     if (!pomoRunning) return;
     const id = window.setInterval(() => {
-      setPomoLeft((prev) => {
-        if (prev > 1) return prev - 1;
+      if (pomoLeft > 1) {
+        setPomoLeft(pomoLeft - 1);
+        return;
+      }
 
-        playChime(config.sounds, 'done');
-        triggerHappy(2600);
+      playChime(config.sounds, 'done');
+      triggerHappy(2600);
 
-        if (pomoPhase === 'long') {
-          setPomoPhase(1);
-          setPomoIsBreak(false);
-          if (!config.pomo_auto) setPomoRunning(false);
-          showHud('Long break terminado · ¡Listo para Focus!', 100, '#8a6cf0');
-          pushNotification('Pomodoro', 'Long break terminado', 'Pomodoro');
-          return config.pomo_work * 60;
-        }
-
-        if (!pomoIsBreak) {
-          updateConfig({
-            ...config,
-            pomo_focus_min_today: config.pomo_focus_min_today + config.pomo_work,
-            pomo_sessions_today: config.pomo_sessions_today + 1,
-          });
-          if (pomoPhase === 4) {
-            setPomoPhase('long');
-            setPomoIsBreak(true);
-            if (!config.pomo_auto) setPomoRunning(false);
-            showHud('¡4 sesiones listas! Toma un Long break', 100, '#20b2a0');
-            pushNotification('Pomodoro', 'Inicio de Long break', 'Pomodoro');
-            return config.pomo_long * 60;
-          }
-          setPomoIsBreak(true);
-          if (!config.pomo_auto) setPomoRunning(false);
-          showHud('Focus completado · Short break', 100, '#20b2a0');
-          pushNotification('Pomodoro', 'Toma un descanso corto', 'Pomodoro');
-          return config.pomo_break * 60;
-        }
-
-        const nextPhase = ((pomoPhase as number) + 1) as PomoPhase;
-        setPomoPhase(nextPhase);
+      if (pomoPhase === 'long') {
+        setPomoPhase(1);
         setPomoIsBreak(false);
         if (!config.pomo_auto) setPomoRunning(false);
-        showHud(`Descanso terminado · Focus ${nextPhase} of 4`, 100, '#8a6cf0');
-        return config.pomo_work * 60;
-      });
+        showHud('Long break terminado · ¡Listo para Focus!', 100, '#8a6cf0');
+        pushNotification('Pomodoro', 'Long break terminado', 'Pomodoro');
+        setPomoLeft(config.pomo_work * 60);
+        return;
+      }
+
+      if (!pomoIsBreak) {
+        updateConfig({
+          ...config,
+          pomo_focus_min_today: config.pomo_focus_min_today + config.pomo_work,
+          pomo_sessions_today: config.pomo_sessions_today + 1,
+        });
+        if (pomoPhase === 4) {
+          setPomoPhase('long');
+          setPomoIsBreak(true);
+          if (!config.pomo_auto) setPomoRunning(false);
+          showHud('¡4 sesiones listas! Toma un Long break', 100, '#20b2a0');
+          pushNotification('Pomodoro', 'Inicio de Long break', 'Pomodoro');
+          setPomoLeft(config.pomo_long * 60);
+          return;
+        }
+        setPomoIsBreak(true);
+        if (!config.pomo_auto) setPomoRunning(false);
+        showHud('Focus completado · Short break', 100, '#20b2a0');
+        pushNotification('Pomodoro', 'Toma un descanso corto', 'Pomodoro');
+        setPomoLeft(config.pomo_break * 60);
+        return;
+      }
+
+      const nextPhase = ((pomoPhase as number) + 1) as PomoPhase;
+      setPomoPhase(nextPhase);
+      setPomoIsBreak(false);
+      if (!config.pomo_auto) setPomoRunning(false);
+      showHud(`Descanso terminado · Focus ${nextPhase} of 4`, 100, '#8a6cf0');
+      setPomoLeft(config.pomo_work * 60);
     }, 1000);
     return () => window.clearInterval(id);
   }, [
     pomoRunning,
+    pomoLeft,
     pomoPhase,
     pomoIsBreak,
     config,
@@ -956,6 +997,54 @@ export default function App() {
     showHud,
     triggerHappy,
     updateConfig,
+  ]);
+
+  // Water reminder scheduler (respects configured local start/end window)
+  useEffect(() => {
+    if (!config.water_on) {
+      lastWaterRemindRef.current = 0;
+      return;
+    }
+    const intervalMs = Math.max(15, config.water_min || 60) * 60 * 1000;
+    if (!lastWaterRemindRef.current) {
+      lastWaterRemindRef.current = Date.now();
+    }
+    const parseHm = (hm: string, fallback: number) => {
+      const [h, m] = (hm || '').split(':').map((n) => parseInt(n, 10));
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : fallback;
+    };
+    const id = window.setInterval(() => {
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      const startMin = parseHm(config.water_start, 8 * 60);
+      const endMin = parseHm(config.water_end, 17 * 60);
+      const inWindow =
+        startMin <= endMin
+          ? nowMin >= startMin && nowMin <= endMin
+          : nowMin >= startMin || nowMin <= endMin;
+      if (!inWindow) return;
+      if (Date.now() - lastWaterRemindRef.current < intervalMs) return;
+      lastWaterRemindRef.current = Date.now();
+      playChime(config.sounds, 'notify');
+      triggerHappy(2400);
+      showHud('Hora de tomar agua', undefined, '#2f9bff');
+      pushNotification(
+        'Hidratación',
+        `Toma un sorbo (${config.water_bottle_ml} ml) para tu meta diaria`,
+        'Water'
+      );
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, [
+    config.sounds,
+    config.water_bottle_ml,
+    config.water_end,
+    config.water_min,
+    config.water_on,
+    config.water_start,
+    pushNotification,
+    showHud,
+    triggerHappy,
   ]);
 
   // Task reminder polling only when pending scheduled tasks exist
@@ -1131,10 +1220,16 @@ export default function App() {
   };
 
   const handleToggleTask = (id: string) => {
-    const updated = config.tasks.map((t) =>
-      t.id === id ? { ...t, d: !t.d } : t
-    );
+    let completed = false;
+    const updated = config.tasks.map((t) => {
+      if (t.id !== id) return t;
+      completed = !t.d;
+      return { ...t, d: !t.d };
+    });
     updateConfig({ ...config, tasks: updated });
+    if (completed && config.mascot_mode === 'auto') {
+      triggerMascotBurst('playful', 1900);
+    }
   };
 
   const handleDeleteTask = (id: string) => {
@@ -1244,22 +1339,36 @@ export default function App() {
 
   // Speak helper
   const speakReply = useCallback(
-    (text: string) => {
+    (text: string, force = false) => {
       if (
-        !config.speak ||
+        (!force && !config.speak) ||
         typeof window === 'undefined' ||
         !('speechSynthesis' in window)
       ) {
         return;
       }
       try {
+        if (speakFallbackTimerRef.current) {
+          window.clearTimeout(speakFallbackTimerRef.current);
+          speakFallbackTimerRef.current = null;
+        }
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = 'es-CL';
         utter.rate = 1.05;
         setMascotState('talk');
-        utter.onend = () => setMascotState('idle');
-        utter.onerror = () => setMascotState('idle');
+        const finishSpeak = () => {
+          if (speakFallbackTimerRef.current) {
+            window.clearTimeout(speakFallbackTimerRef.current);
+            speakFallbackTimerRef.current = null;
+          }
+          setMascotState('idle');
+        };
+        utter.onend = finishSpeak;
+        utter.onerror = finishSpeak;
+        // Safeguard in case Chromium speechSynthesis drops onend
+        const estMs = Math.min(25000, Math.max(3500, text.length * 75));
+        speakFallbackTimerRef.current = window.setTimeout(finishSpeak, estMs);
         window.speechSynthesis.speak(utter);
       } catch {
         setMascotState('idle');
@@ -1579,7 +1688,7 @@ export default function App() {
             {
               id: `msg-${Date.now()}-wf`,
               role: 'assistant',
-              text: enable ? 'Activando adaptador Wi-Fi…' : 'Desactivando Wi-Fi…',
+              text: enable ? 'Activando adaptador Wi-Fi' : 'Desactivando Wi-Fi',
               ts: nowClock(),
             },
           ]);
@@ -1592,7 +1701,7 @@ export default function App() {
             {
               id: `msg-${Date.now()}-bt`,
               role: 'assistant',
-              text: enable ? 'Activando Bluetooth…' : 'Desactivando Bluetooth…',
+              text: enable ? 'Activando Bluetooth' : 'Desactivando Bluetooth',
               ts: nowClock(),
             },
           ]);
@@ -1769,7 +1878,7 @@ export default function App() {
       chatAbortRef.current = abortController;
       setIsGenerating(true);
       setMascotState('think');
-      setTypingText(`${config.name} está pensando…`);
+      setTypingText(`${config.name} está pensando`);
       const assistantMsgId = `msg-${Date.now()}-a`;
       let bubbleCreated = false;
       let accumulated = '';
@@ -1779,6 +1888,7 @@ export default function App() {
         if (!bubbleCreated) {
           bubbleCreated = true;
           setTypingText('');
+          setMascotState('talk');
           setMessages((prev) => [
             ...prev,
             {
@@ -1950,7 +2060,9 @@ export default function App() {
         }
         setIsGenerating(false);
         setTypingText('');
-        if (!config.speak) setMascotState('idle');
+        if (!(config.speak && accumulated.trim())) {
+          setMascotState('idle');
+        }
       }
     },
     [
@@ -2058,25 +2170,31 @@ export default function App() {
       const rec = new SpeechRec();
       rec.lang = 'es-CL';
       rec.interimResults = false;
+      let captured = false;
       setListening(true);
       setMascotState('think');
-      setTypingText('Escuchando…');
+      setTypingText('Escuchando');
       rec.onresult = (ev) => {
         const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
         if (transcript) {
+          captured = true;
           goPage('chat');
           handleSendChat(transcript, null);
         }
       };
       rec.onerror = () => {
         setListening(false);
-        setMascotState('idle');
-        setTypingText('');
+        if (!captured) {
+          setMascotState('idle');
+          setTypingText('');
+        }
       };
       rec.onend = () => {
         setListening(false);
-        setTypingText('');
-        setMascotState('idle');
+        if (!captured) {
+          setTypingText('');
+          setMascotState('idle');
+        }
       };
       rec.start();
     } catch {
@@ -2167,6 +2285,9 @@ export default function App() {
     if ((config.mascot_react_sleep && mascotSleeping) || nightMode) return 'sleep';
     if (config.mascot_react_work && mascotState === 'think') return 'curious';
     if (config.mascot_react_music && player.playing) return 'music';
+    if (config.mascot_react_work && pomoRunning && (pomoIsBreak || pomoPhase === 'long')) {
+      return 'playful';
+    }
     if (
       config.mascot_react_work &&
       (activePage === 'chat' || pomoRunning)
@@ -2186,6 +2307,8 @@ export default function App() {
     mascotState,
     nightMode,
     player.playing,
+    pomoIsBreak,
+    pomoPhase,
     pomoRunning,
   ]);
 
@@ -2221,7 +2344,14 @@ export default function App() {
       window.clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
     }
-    if (config.auto_close && expanded && !pinnedOpen && !settingsOpen) {
+    if (
+      config.auto_close &&
+      expanded &&
+      !pinnedOpen &&
+      !settingsOpen &&
+      !ocrOpen &&
+      !pendingWorkspaceAction
+    ) {
       closeTimerRef.current = window.setTimeout(() => {
         setExpandedSynced(false);
       }, config.close_ms);
@@ -2410,21 +2540,18 @@ export default function App() {
                 window.aenzoriaElectron?.trimMemory?.();
               }
             }}
-            className={`aenzoria-interactive pointer-events-auto border border-white/10 overflow-hidden ${
-              expanded && config.glass ? 'backdrop-blur-md' : ''
+            className={`aenzoria-interactive pointer-events-auto border border-white/16 overflow-hidden ${
+              config.glass ? (expanded ? 'backdrop-blur-xl' : 'backdrop-blur-md') : ''
             } ${config.style === 'Classic' ? 'border-t-0' : ''}`}
             style={{
               backgroundColor: config.glass
-                ? `rgba(11, 11, 15, ${Math.max(
-                    expanded ? 0.62 : 0.92,
-                    1 - config.glass_tint / 140
-                  )})`
-                : '#0b0b0f',
+                ? 'rgba(14, 14, 20, 0.82)'
+                : 'rgba(14, 14, 20, 0.94)',
               backgroundImage:
                 expanded && activePage === 'music' && player.track
-                  ? `radial-gradient(circle at 18% 22%, ${ambientColors.primary}2c, transparent 58%), radial-gradient(circle at 82% 82%, ${ambientColors.secondary}22, transparent 56%)`
+                  ? `radial-gradient(circle at 18% 22%, ${ambientColors.primary}2e, transparent 58%), radial-gradient(circle at 82% 82%, ${ambientColors.secondary}24, transparent 56%)`
                   : undefined,
-              opacity: config.opacity / 100,
+              opacity: Math.max(0.95, (config.opacity ?? 100) / 100),
               transform: 'translateZ(0)',
               willChange: expanded
                 ? 'transform, width, height, border-radius'
@@ -2442,10 +2569,10 @@ export default function App() {
                 className="flex items-center justify-between px-3 h-full cursor-pointer select-none"
               >
                 {/* Compact Element 1: Animated Neon Robot-Cat Mascot Left */}
-                <div className="shrink-0 flex items-center justify-center w-[32px] overflow-visible">
+                <div className="shrink-0 flex items-center justify-center w-[34px] overflow-visible">
                   {config.show_mascot && (
                     <AenzoriaMascot
-                      size={28}
+                      size={30}
                       pose={resolvedMascotPose}
                       customPoses={config.mascot_custom_poses}
                       animate={config.mascot_breathing && config.animate}
@@ -2492,12 +2619,12 @@ export default function App() {
                 {/* Compact Expanded Header (Date + Time Left, Mini Actions Right) */}
                 <motion.div
                   variants={staggerBlockVariants}
-                  className="flex items-center justify-between gap-2 h-[28px] px-0.5 shrink-0"
+                  className="flex items-center justify-between gap-2 h-[30px] px-0.5 shrink-0"
                 >
                   <div className="flex items-center gap-2 min-w-0 overflow-visible">
                     {config.show_mascot ? (
                       <AenzoriaMascot
-                        size={26}
+                        size={28}
                         pose={resolvedMascotPose}
                         customPoses={config.mascot_custom_poses}
                         animate={config.mascot_breathing && config.animate}
@@ -2505,6 +2632,7 @@ export default function App() {
                         talking={mascotState === 'talk' || isGenerating}
                         eyesFollow={config.eyes_follow}
                         accent={config.accent}
+                        compactEyes={expanded}
                         onPet={handlePetMascot}
                       />
                     ) : (
@@ -2603,10 +2731,10 @@ export default function App() {
                 {/* Main Page Viewport */}
                 <motion.div
                   variants={staggerBlockVariants}
-                  className="flex-1 min-h-0 rounded-xl bg-[#101016]/85 border border-white/6 p-2 overflow-hidden relative"
+                  className="flex-1 min-h-0 rounded-xl bg-[#12131c]/95 border border-white/12 p-2 overflow-hidden relative"
                 >
                   <AnimatePresence
-                    mode="wait"
+                    mode="popLayout"
                     custom={tabDirection}
                     initial={false}
                   >
@@ -2616,12 +2744,12 @@ export default function App() {
                       variants={tabSlideVariants}
                       initial="enter"
                       animate="center"
-                      exit="exit"
+                      exit={{ opacity: 0, pointerEvents: 'none' }}
                       transition={{
-                        duration: 0.16,
+                        duration: 0.12,
                         ease: [0.22, 1, 0.36, 1],
                       }}
-                      className="h-full"
+                      className="h-full w-full"
                     >
                       {activePage === 'music' && (
                         <MusicPage
@@ -2643,6 +2771,7 @@ export default function App() {
                           spotifyBusy={spotifyAuthBusy}
                           smtcSpotifyActive={player.smtcSpotifyActive}
                           spotifyDeviceName={player.spotifyDeviceName}
+                          spotifyNotice={spotifyNotice}
                           onTogglePlay={player.togglePlay}
                           onPrev={player.prevTrack}
                           onNext={player.nextTrack}
@@ -2654,7 +2783,25 @@ export default function App() {
                             }
                           }}
                           onToggleMute={() => {
-                            window.aenzoriaElectron?.toggleSystemMute?.();
+                            if (window.aenzoriaElectron?.toggleSystemMute) {
+                              window.aenzoriaElectron.toggleSystemMute();
+                              return;
+                            }
+                            if (player.volume > 0) {
+                              prevMuteVolumeRef.current = player.volume;
+                              player.setVolume(0);
+                              setSystemAudio((prev) => ({ ...prev, muted: true }));
+                              showHud('Audio silenciado', 0, '#9aa0a6');
+                            } else {
+                              const restore = prevMuteVolumeRef.current || 75;
+                              player.setVolume(restore);
+                              setSystemAudio((prev) => ({
+                                ...prev,
+                                volume: restore,
+                                muted: false,
+                              }));
+                              showHud(`Volumen · ${restore}%`, restore, config.accent);
+                            }
                           }}
                           onToggleShuffle={player.toggleShuffle}
                           onToggleRepeat={player.toggleRepeat}
@@ -2855,6 +3002,7 @@ export default function App() {
                           onSendMessage={handleSendChat}
                           onStopGeneration={handleStopGeneration}
                           onRegenerateLast={handleRegenerateLast}
+                          onSpeakMessage={(t) => speakReply(t, true)}
                           onClearChat={() => {
                             handleStopGeneration();
                             setMessages([
@@ -2899,7 +3047,21 @@ export default function App() {
                             window.aenzoriaElectron?.setSystemVolume?.(val);
                           }}
                           onToggleMute={() => {
-                            window.aenzoriaElectron?.toggleSystemMute?.();
+                            if (window.aenzoriaElectron?.toggleSystemMute) {
+                              window.aenzoriaElectron.toggleSystemMute();
+                              return;
+                            }
+                            setSystemAudio((prev) => {
+                              const nextMuted = !prev.muted;
+                              if (nextMuted) {
+                                prevMuteVolumeRef.current = prev.volume || player.volume || 75;
+                                player.setVolume(0);
+                                return { ...prev, muted: true };
+                              }
+                              const restore = prevMuteVolumeRef.current || 75;
+                              player.setVolume(restore);
+                              return { ...prev, volume: restore, muted: false };
+                            });
                           }}
                           onSetBrightness={(val) => {
                             window.aenzoriaElectron?.setSystemBrightness?.(val);
@@ -2928,15 +3090,21 @@ export default function App() {
                   </AnimatePresence>
                 </motion.div>
 
-                {/* Bottom Nusa Pagination Dots (• • • • • •) + Settings Gear */}
+                {/* Bottom Navigation Dock + Settings Gear */}
                 <motion.div
                   variants={staggerBlockVariants}
                   className="flex items-center justify-center shrink-0 h-[18px]"
                 >
                   <div
-                    className="inline-flex items-center justify-center gap-2 h-[18px] px-2.5 rounded-full border border-white/[0.06] max-w-full"
+                    onMouseLeave={() => {
+                      if (dockHoverTimerRef.current) {
+                        window.clearTimeout(dockHoverTimerRef.current);
+                        dockHoverTimerRef.current = null;
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-2 h-[18px] px-2.5 rounded-full border border-white/14 max-w-full"
                     style={{
-                      backgroundColor: '#161618',
+                      backgroundColor: '#161722',
                     }}
                   >
                     {enabledPages.map((pid) => {
@@ -2978,7 +3146,7 @@ export default function App() {
                               className={`inline-flex transition-colors ${
                                 isActive
                                   ? 'text-white'
-                                  : 'text-white/45 hover:text-white/80'
+                                  : 'text-white/60 hover:text-white'
                               }`}
                             >
                               <PageIconSvg
@@ -2992,7 +3160,7 @@ export default function App() {
                               className={`block rounded-full transition-all duration-200 ${
                                 isActive
                                   ? 'w-3.5 h-1.5'
-                                  : 'w-1.5 h-1.5 bg-white/30 hover:bg-white/60'
+                                  : 'w-1.5 h-1.5 bg-white/45 hover:bg-white/75'
                               }`}
                               style={
                                 isActive
@@ -3005,14 +3173,14 @@ export default function App() {
                       );
                     })}
 
-                    <div className="w-[1px] h-2.5 bg-white/[0.14] shrink-0" />
+                    <div className="w-[1px] h-2.5 bg-white/20 shrink-0" />
 
                     <button
                       type="button"
                       onClick={() => openSettingsTo('general')}
                       title="Settings"
                       aria-label="Settings"
-                      className="flex items-center justify-center text-white/55 hover:text-white transition-colors duration-200 cursor-pointer shrink-0 active:scale-90"
+                      className="flex items-center justify-center text-white/70 hover:text-white transition-colors duration-200 cursor-pointer shrink-0 active:scale-90"
                     >
                       <SectionIconSvg id="general" className="w-3 h-3 shrink-0" />
                     </button>
@@ -3043,7 +3211,7 @@ export default function App() {
             }`}
           >
             <div
-              className="w-[290px] rounded-2xl bg-[#0a0a10]/95 backdrop-blur-md px-3.5 py-2 border"
+              className="w-[290px] rounded-2xl bg-[#0e0e14]/96 backdrop-blur-xl px-3.5 py-2 border shadow-xl"
               style={{ borderColor: hud.color || config.accent }}
             >
               <div className="text-xs font-semibold text-white truncate">
@@ -3191,8 +3359,8 @@ export default function App() {
                   onClick={() => goPage(pid)}
                   className={`group text-left p-4 rounded-2xl border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
                     activePage === pid && expanded && notchVisible
-                      ? 'bg-[#151620] border-white/20'
-                      : 'bg-[#0e0f15] border-white/8 hover:border-white/16 hover:bg-[#13141d]'
+                      ? 'bg-[#171826] border-white/25'
+                      : 'bg-[#11121c] border-white/12 hover:border-white/22 hover:bg-[#161724]'
                   }`}
                 >
                   <div className="flex items-center justify-between">
@@ -3320,9 +3488,13 @@ export default function App() {
           googleTokenActive={googleTokenActive}
           smtcSpotifyActive={player.smtcSpotifyActive}
           spotifyDeviceName={player.spotifyDeviceName}
+          initialSpotifyNotice={spotifyNotice}
           onGoogleLogin={handleGoogleLogin}
           onGoogleLogout={handleGoogleLogout}
-          onSpotifyConnected={() => player.triggerSpotifyRefresh()}
+          onSpotifyConnected={() => {
+            setSpotifyNotice(null);
+            player.triggerSpotifyRefresh();
+          }}
           onSyncSpotifyDevice={async (target) => {
             const res = await player.syncSpotifyDevice(target);
             showHud(res.message, undefined, '#1db954');
@@ -3331,6 +3503,7 @@ export default function App() {
           onUpdate={updateConfig}
           onClose={() => {
             setSettingsOpen(false);
+            setSpotifyNotice(null);
             window.aenzoriaElectron?.trimMemory?.();
           }}
           onResetWater={handleResetWater}

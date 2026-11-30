@@ -24,11 +24,19 @@ WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
 // In-memory access token cache ONLY (never persisted to localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
+const authListeners = new Set<(user: User | null, hasToken: boolean) => void>();
+
+function notifyTokenExpired(): void {
+  cachedAccessToken = null;
+  const currentUser = auth.currentUser;
+  authListeners.forEach((cb) => cb(currentUser, false));
+}
 
 export function subscribeGoogleAuth(
   onUpdate: (user: User | null, hasToken: boolean) => void
 ): () => void {
-  return onAuthStateChanged(auth, (user) => {
+  authListeners.add(onUpdate);
+  const unsub = onAuthStateChanged(auth, (user) => {
     if (!user) {
       if (!cachedAccessToken) {
         onUpdate(null, false);
@@ -41,6 +49,10 @@ export function subscribeGoogleAuth(
     }
     onUpdate(user, Boolean(cachedAccessToken));
   });
+  return () => {
+    authListeners.delete(onUpdate);
+    unsub();
+  };
 }
 
 async function runElectronLoopbackGoogleAuth(): Promise<{
@@ -169,6 +181,10 @@ export async function fetchUpcomingCalendarEvents(
       headers: { Authorization: `Bearer ${token}` },
     }
   );
+  if (res.status === 401) {
+    notifyTokenExpired();
+    throw new Error('Tu sesión de Google expiró. Vuelve a conectarla en Ajustes.');
+  }
   if (!res.ok) {
     throw new Error(`Calendar API (${res.status})`);
   }
@@ -220,6 +236,10 @@ export async function createGoogleCalendarEvent(input: {
       }),
     }
   );
+  if (res.status === 401) {
+    notifyTokenExpired();
+    throw new Error('Tu sesión de Google expiró. Vuelve a conectarla en Ajustes.');
+  }
   if (!res.ok) {
     throw new Error(`No se pudo crear el evento (${res.status})`);
   }
@@ -259,6 +279,10 @@ export async function fetchUnreadGmailMessages(
       headers: { Authorization: `Bearer ${token}` },
     }
   );
+  if (listRes.status === 401) {
+    notifyTokenExpired();
+    throw new Error('Tu sesión de Google expiró. Vuelve a conectarla en Ajustes.');
+  }
   if (!listRes.ok) {
     throw new Error(`Gmail API (${listRes.status})`);
   }
@@ -330,6 +354,10 @@ export async function sendGmailMessage(input: {
       body: JSON.stringify({ raw }),
     }
   );
+  if (res.status === 401) {
+    notifyTokenExpired();
+    throw new Error('Tu sesión de Google expiró. Vuelve a conectarla en Ajustes.');
+  }
   if (!res.ok) {
     throw new Error(`No se pudo enviar el correo (${res.status})`);
   }

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { motion, useAnimationControls } from 'motion/react';
 import {
   BUILTIN_MASCOT_POSES,
   CustomMascotPose,
@@ -19,6 +19,17 @@ interface AenzoriaMascotProps {
   onPet?: () => void;
   title?: string;
 }
+
+interface BurstParticle {
+  id: number;
+  glyph: string;
+  color: string;
+  bx: number;
+  by: number;
+  delay: number;
+}
+
+type IdleBehavior = 'none' | 'glanceLeft' | 'glanceRight' | 'squint' | 'wink' | 'hop';
 
 export function resolveMascotPose(
   poseId: string,
@@ -53,11 +64,20 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
   title,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const springControls = useAnimationControls();
+  const particleIdRef = useRef(0);
+  const petTimerRef = useRef<number | null>(null);
+  const comboTimerRef = useRef<number | null>(null);
+  const petComboRef = useRef(0);
+  const firstRenderRef = useRef(true);
+
   const [look, setLook] = useState({ x: 0, y: 0 });
   const [hovered, setHovered] = useState(false);
   const [petBounce, setPetBounce] = useState(false);
   const [petBurstKey, setPetBurstKey] = useState(0);
   const [blinking, setBlinking] = useState(false);
+  const [idleBehavior, setIdleBehavior] = useState<IdleBehavior>('none');
+  const [particles, setParticles] = useState<BurstParticle[]>([]);
 
   const resolved = useMemo(
     () => resolveMascotPose(pose, customPoses),
@@ -67,16 +87,25 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
   const isSmiling =
     petBounce ||
     hovered ||
+    idleBehavior === 'squint' ||
+    idleBehavior === 'wink' ||
     pose === 'wave' ||
     pose === 'heart' ||
     pose === 'playful';
   const isSleeping = pose === 'sleep';
   const showVisorEyesOverlay =
-    eyesFollow && resolved.id === 'idle' && !isSleeping;
+    eyesFollow && resolved.isBuiltin && resolved.id === 'idle' && !isSleeping;
   const showHappyArcs =
     resolved.isBuiltin &&
     resolved.id === 'idle' &&
-    (hovered || petBounce) &&
+    (hovered || petBounce || idleBehavior === 'squint') &&
+    !isSleeping;
+  const showWinkEye =
+    resolved.isBuiltin &&
+    resolved.id === 'idle' &&
+    idleBehavior === 'wink' &&
+    !hovered &&
+    !petBounce &&
     !isSleeping;
   const showTalkingMouth =
     resolved.isBuiltin &&
@@ -84,6 +113,25 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
     !isSleeping &&
     resolved.id !== 'gaming' &&
     resolved.id !== 'surprised';
+
+  // Smooth spring pop on pose transition WITHOUT unmounting the sprite image
+  useEffect(() => {
+    if (firstRenderRef.current) {
+      firstRenderRef.current = false;
+      return;
+    }
+    if (!animate || paused) return;
+    springControls.start({
+      scale: [0.84, 1.14, 0.95, 1],
+      rotate: [-6, 4, -2, 0],
+      y: [3, -4, 1, 0],
+      transition: {
+        duration: 0.44,
+        times: [0, 0.42, 0.74, 1],
+        ease: [0.34, 1.56, 0.64, 1],
+      },
+    });
+  }, [resolved.id, animate, paused, springControls]);
 
   // Global cursor tracking: Electron native screen cursor + DOM mousemove
   useEffect(() => {
@@ -146,11 +194,11 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
         if (tick % 3 === 0) {
           t2 = window.setTimeout(() => {
             setBlinking(true);
-            t3 = window.setTimeout(() => setBlinking(false), 115);
-          }, 120);
+            t3 = window.setTimeout(() => setBlinking(false), 110);
+          }, 115);
         }
-      }, 130);
-    }, 3100);
+      }, 125);
+    }, 2900);
     return () => {
       window.clearInterval(interval);
       if (t1) window.clearTimeout(t1);
@@ -159,11 +207,100 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
     };
   }, [showVisorEyesOverlay, showHappyArcs]);
 
+  // Autonomous subtle living idle life (periodic glance, squint, or joyful micro-hop)
+  useEffect(() => {
+    if (
+      !animate ||
+      paused ||
+      resolved.id !== 'idle' ||
+      hovered ||
+      petBounce ||
+      talking ||
+      musicPlaying
+    ) {
+      setIdleBehavior('none');
+      return;
+    }
+
+    const cycle: IdleBehavior[] = [
+      'glanceLeft',
+      'wink',
+      'glanceRight',
+      'squint',
+      'hop',
+    ];
+    let step = 0;
+    let clearTimer: number | null = null;
+
+    const timer = window.setInterval(() => {
+      const next = cycle[step % cycle.length];
+      step += 1;
+      setIdleBehavior(next);
+      clearTimer = window.setTimeout(() => {
+        setIdleBehavior('none');
+      }, next === 'hop' ? 680 : 1080);
+    }, 4100);
+
+    return () => {
+      window.clearInterval(timer);
+      if (clearTimer) window.clearTimeout(clearTimer);
+    };
+  }, [animate, paused, resolved.id, hovered, petBounce, talking, musicPlaying]);
+
+  useEffect(() => {
+    return () => {
+      if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
+      if (comboTimerRef.current) window.clearTimeout(comboTimerRef.current);
+    };
+  }, []);
+
+  const spawnPetParticles = (color: string, comboCount = 1) => {
+    const base = particleIdRef.current;
+    const specs: BurstParticle[] = [
+      { id: base + 1, glyph: '♥', color: '#f472b6', bx: -12, by: -18, delay: 0 },
+      { id: base + 2, glyph: '✦', color, bx: 13, by: -19, delay: 45 },
+      { id: base + 3, glyph: '♥', color: '#fb7185', bx: 5, by: -24, delay: 90 },
+      { id: base + 4, glyph: '✧', color: '#67e8f9', bx: -4, by: -22, delay: 120 },
+    ];
+    if (comboCount >= 2) {
+      specs.push(
+        { id: base + 5, glyph: '★', color: '#fbbf24', bx: -15, by: -11, delay: 65 },
+        { id: base + 6, glyph: '♪', color: '#38bdf8', bx: 15, by: -12, delay: 105 }
+      );
+    }
+    particleIdRef.current += specs.length + 1;
+    setParticles((prev) => [...prev.slice(-10), ...specs]);
+    window.setTimeout(() => {
+      const ids = new Set(specs.map((s) => s.id));
+      setParticles((prev) => prev.filter((p) => !ids.has(p.id)));
+    }, 840);
+  };
+
   const handleClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     setPetBounce(true);
     setPetBurstKey((k) => k + 1);
-    window.setTimeout(() => setPetBounce(false), 620);
+    petComboRef.current += 1;
+    if (comboTimerRef.current) window.clearTimeout(comboTimerRef.current);
+    comboTimerRef.current = window.setTimeout(() => {
+      petComboRef.current = 0;
+    }, 1400);
+
+    if (animate && !paused) {
+      spawnPetParticles(accent, petComboRef.current);
+      springControls.start({
+        scale: [1, 1.24, 0.86, 1.08, 1],
+        rotate: [0, -6, 5, -2, 0],
+        y: [0, 3, -6, 1, 0],
+        transition: {
+          duration: 0.52,
+          times: [0, 0.2, 0.52, 0.8, 1],
+          ease: [0.34, 1.56, 0.64, 1],
+        },
+      });
+    }
+    if (petTimerRef.current) window.clearTimeout(petTimerRef.current);
+    petTimerRef.current = window.setTimeout(() => setPetBounce(false), 680);
     onPet?.();
   };
 
@@ -176,6 +313,8 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
       ? 'animate-aenzoria-talk'
       : isMusicBeat
       ? 'animate-aenzoria-music'
+      : idleBehavior === 'hop'
+      ? 'animate-aenzoria-microhop'
       : pose === 'sleep'
       ? 'animate-aenzoria-sleep'
       : pose === 'heart'
@@ -196,16 +335,29 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
       ? 'animate-aenzoria-hop'
       : 'animate-aenzoria-breathe';
 
-  const tiltX = eyesFollow && !isSleeping ? look.x * (paused ? 1.5 : 3.2) : 0;
-  const tiltY = eyesFollow && !isSleeping ? look.y * (paused ? 1.1 : 2.1) : 0;
+  const autoLookX =
+    idleBehavior === 'glanceLeft'
+      ? -0.78
+      : idleBehavior === 'glanceRight'
+      ? 0.78
+      : 0;
+  const effLookX =
+    Math.abs(look.x) > 0.08 ? look.x : autoLookX;
+  const effLookY =
+    Math.abs(look.y) > 0.08 ? look.y : idleBehavior !== 'none' ? -0.15 : 0;
+
+  const tiltX = eyesFollow && !isSleeping ? effLookX * (paused ? 1.4 : 3.0) : 0;
+  const tiltY = eyesFollow && !isSleeping ? effLookY * (paused ? 1.0 : 2.0) : 0;
   const rotDeg =
-    (eyesFollow && !isSleeping ? look.x * (paused ? 3.5 : 6.5) : 0) +
-    (hovered && !petBounce ? 5 : 0);
+    (eyesFollow && !isSleeping ? effLookX * (paused ? 3.2 : 6.0) : 0) +
+    (hovered && !petBounce ? 4.5 : 0);
+  const tilt3dX = eyesFollow && !isSleeping ? -effLookY * (paused ? 4 : 8) : 0;
+  const tilt3dY = eyesFollow && !isSleeping ? effLookX * (paused ? 5 : 10) : 0;
 
   const maxEyeShiftX = Math.max(1.2, size * 0.048);
   const maxEyeShiftY = Math.max(0.9, size * 0.036);
-  const eyeShiftX = eyesFollow && !isSleeping ? look.x * maxEyeShiftX : 0;
-  const eyeShiftY = eyesFollow && !isSleeping ? look.y * maxEyeShiftY : 0;
+  const eyeShiftX = eyesFollow && !isSleeping ? effLookX * maxEyeShiftX : 0;
+  const eyeShiftY = eyesFollow && !isSleeping ? effLookY * maxEyeShiftY : 0;
 
   const auraColor =
     pose === 'heart' || petBounce
@@ -238,19 +390,29 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
           handleClick(e as unknown as React.MouseEvent);
         }
       }}
-      className="relative shrink-0 select-none cursor-pointer flex items-center justify-center active:scale-[0.86]"
+      className="relative shrink-0 select-none cursor-pointer flex items-center justify-center"
       style={{
         width: size,
         height: size,
-        transform: `translate3d(${tiltX.toFixed(2)}px, ${(
+        transform: `perspective(240px) translate3d(${tiltX.toFixed(2)}px, ${(
           tiltY - (hovered ? 2 : 0)
-        ).toFixed(2)}px, 0) rotate(${rotDeg.toFixed(1)}deg) scale(${
-          petBounce ? 1.2 : hovered ? 1.1 : 1
-        })`,
-        transition: 'transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+        ).toFixed(2)}px, 0) rotateX(${tilt3dX.toFixed(
+          1
+        )}deg) rotateY(${tilt3dY.toFixed(1)}deg) rotate(${rotDeg.toFixed(
+          1
+        )}deg) scale(${petBounce ? 1.12 : hovered ? 1.09 : 1})`,
+        transition: 'transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1)',
         willChange: paused ? 'auto' : 'transform',
       }}
     >
+      {/* Grounded soft contact shadow under paws */}
+      {animate && !paused && size >= 24 && (
+        <span
+          aria-hidden="true"
+          className="absolute -bottom-0.5 w-[62%] h-[10%] rounded-full bg-black/55 blur-[2px] pointer-events-none animate-aenzoria-shadow"
+        />
+      )}
+
       {/* Dynamic pulsing aura glow matching active pose / music beat / hover */}
       {animate && !paused && (
         <div
@@ -262,38 +424,57 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
             talking ||
             petBounce
               ? 'opacity-100'
-              : 'opacity-70'
+              : 'opacity-75'
           }`}
           style={{
-            background: `radial-gradient(circle, ${auraColor}90 0%, transparent 72%)`,
+            background: `radial-gradient(circle, ${auraColor}95 0%, transparent 72%)`,
           }}
         />
       )}
 
-      {/* Expanding shockwave ring when petted or changing pose */}
+      {/* Subtle continuous stereo/voice beat halo ring when playing music or speaking */}
+      {animate && !paused && (isMusicBeat || talking) && (
+        <span
+          aria-hidden="true"
+          className="absolute inset-0.5 rounded-full pointer-events-none border animate-aenzoria-beatring"
+          style={{ borderColor: `${auraColor}80` }}
+        />
+      )}
+
+      {/* Expanding shockwave ring when petted */}
       {animate && !paused && petBurstKey > 0 && (
         <span
           key={`ripple-${petBurstKey}`}
           aria-hidden="true"
-          className="absolute inset-0.5 rounded-full pointer-events-none border-2 animate-aenzoria-ripple"
+          className="absolute inset-0 rounded-full pointer-events-none border-2 animate-aenzoria-ripple"
           style={{ borderColor: auraColor }}
         />
       )}
 
-      {/* Elastic spring pop wrapper on pose transition or pet */}
+      {/* Radial burst particles spawned when petting */}
+      {animate &&
+        !paused &&
+        particles.map((pt) => (
+          <span
+            key={pt.id}
+            aria-hidden="true"
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-[10px] font-bold pointer-events-none animate-aenzoria-particle drop-shadow"
+            style={
+              {
+                color: pt.color,
+                animationDelay: `${pt.delay}ms`,
+                '--bx': `${pt.bx}px`,
+                '--by': `${pt.by}px`,
+              } as React.CSSProperties
+            }
+          >
+            {pt.glyph}
+          </span>
+        ))}
+
+      {/* Persistent spring wrapper (animates smoothly without unmounting sprite) */}
       <motion.div
-        key={`${resolved.id}-${petBurstKey}`}
-        initial={animate ? { scale: 0.7, rotate: -9, y: 5 } : false}
-        animate={{
-          scale: animate ? [0.7, 1.16, 0.94, 1] : 1,
-          rotate: animate ? [-9, 5, -2.5, 0] : 0,
-          y: 0,
-        }}
-        transition={{
-          duration: 0.5,
-          times: [0, 0.45, 0.76, 1],
-          ease: [0.34, 1.56, 0.64, 1],
-        }}
+        animate={springControls}
         className="relative w-full h-full flex items-center justify-center"
       >
         <div
@@ -326,7 +507,7 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                   className="w-[38%] h-[160%] -top-[30%] absolute animate-aenzoria-sheen"
                   style={{
                     background:
-                      'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.45) 50%, transparent 100%)',
+                      'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.48) 50%, transparent 100%)',
                   }}
                 />
               </div>
@@ -349,21 +530,21 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 className="w-[36%] h-[160%] -top-[30%] absolute animate-aenzoria-sheen"
                 style={{
                   background:
-                    'linear-gradient(90deg, transparent 0%, rgba(56,189,248,0.65) 50%, transparent 100%)',
+                    'linear-gradient(90deg, transparent 0%, rgba(56,189,248,0.7) 50%, rgba(232,121,249,0.55) 75%, transparent 100%)',
                 }}
               />
             </div>
           )}
 
-          {/* Live cursor-tracking & blinking/happy-arc cyan eyes centered on idle.png visor */}
+          {/* Live cursor-tracking & blinking/happy-arc/wink cyan eyes aligned to idle.png visor */}
           {showVisorEyesOverlay && (
             <div className="absolute inset-0 pointer-events-none">
               <span
                 className="absolute rounded-full"
                 style={{
-                  left: '26%',
-                  top: '40.5%',
-                  width: '15%',
+                  left: '27.5%',
+                  top: '42.5%',
+                  width: '14%',
                   height: '22%',
                   background: '#04060d',
                   boxShadow: '0 0 4px 2px #04060d',
@@ -372,9 +553,9 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
               <span
                 className="absolute rounded-full"
                 style={{
-                  left: '55%',
-                  top: '40.5%',
-                  width: '15%',
+                  left: '56.5%',
+                  top: '42.5%',
+                  width: '14%',
                   height: '22%',
                   background: '#04060d',
                   boxShadow: '0 0 4px 2px #04060d',
@@ -387,8 +568,8 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                     viewBox="0 0 24 16"
                     className="absolute"
                     style={{
-                      left: '28%',
-                      top: '44%',
+                      left: '29%',
+                      top: '45%',
                       width: '11%',
                       height: '13%',
                       filter: 'drop-shadow(0 0 4px rgba(56,189,248,0.95))',
@@ -407,8 +588,8 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                     viewBox="0 0 24 16"
                     className="absolute"
                     style={{
-                      left: '57%',
-                      top: '44%',
+                      left: '58%',
+                      top: '45%',
                       width: '11%',
                       height: '13%',
                       filter: 'drop-shadow(0 0 4px rgba(56,189,248,0.95))',
@@ -427,12 +608,12 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
               ) : (
                 <>
                   <span
-                    className="absolute rounded-full transition-transform duration-100 ease-out"
+                    className="absolute rounded-full transition-transform duration-100 ease-out flex items-start justify-end p-[1px]"
                     style={{
-                      left: '29.5%',
-                      top: '43.5%',
-                      width: '8.2%',
-                      height: '16%',
+                      left: '30.2%',
+                      top: '45.2%',
+                      width: '8.5%',
+                      height: '16.5%',
                       background:
                         'linear-gradient(180deg, #cffafe 0%, #38bdf8 55%, #0ea5e9 100%)',
                       boxShadow: hovered
@@ -444,57 +625,108 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                         blinking ? 0.1 : 1
                       })`,
                     }}
-                  />
-                  <span
-                    className="absolute rounded-full transition-transform duration-100 ease-out"
-                    style={{
-                      left: '58.5%',
-                      top: '43.5%',
-                      width: '8.2%',
-                      height: '16%',
-                      background:
-                        'linear-gradient(180deg, #cffafe 0%, #38bdf8 55%, #0ea5e9 100%)',
-                      boxShadow: hovered
-                        ? '0 0 9px rgba(56,189,248,1)'
-                        : '0 0 6px rgba(56,189,248,0.95)',
-                      transform: `translate3d(${eyeShiftX.toFixed(
-                        2
-                      )}px, ${eyeShiftY.toFixed(2)}px, 0) scaleY(${
-                        blinking ? 0.1 : 1
-                      })`,
-                    }}
-                  />
+                  >
+                    <span className="w-[45%] h-[32%] rounded-full bg-white/85" />
+                  </span>
+
+                  {showWinkEye ? (
+                    <svg
+                      viewBox="0 0 20 20"
+                      className="absolute"
+                      style={{
+                        left: '57.5%',
+                        top: '44.5%',
+                        width: '11.5%',
+                        height: '17%',
+                        filter: 'drop-shadow(0 0 4px rgba(56,189,248,0.95))',
+                      }}
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M15 4 L5 10 L15 16"
+                        fill="none"
+                        stroke="#67e8f9"
+                        strokeWidth="3.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  ) : (
+                    <span
+                      className="absolute rounded-full transition-transform duration-100 ease-out flex items-start justify-end p-[1px]"
+                      style={{
+                        left: '59.2%',
+                        top: '45.2%',
+                        width: '8.5%',
+                        height: '16.5%',
+                        background:
+                          'linear-gradient(180deg, #cffafe 0%, #38bdf8 55%, #0ea5e9 100%)',
+                        boxShadow: hovered
+                          ? '0 0 9px rgba(56,189,248,1)'
+                          : '0 0 6px rgba(56,189,248,0.95)',
+                        transform: `translate3d(${eyeShiftX.toFixed(
+                          2
+                        )}px, ${eyeShiftY.toFixed(2)}px, 0) scaleY(${
+                          blinking ? 0.1 : 1
+                        })`,
+                      }}
+                    >
+                      <span className="w-[45%] h-[32%] rounded-full bg-white/85" />
+                    </span>
+                  )}
                 </>
               )}
             </div>
           )}
 
-          {/* Live animated talking mouth inside visor when speaking / streaming */}
+          {/* Live 3-bar neon voice equalizer mouth inside visor when speaking / streaming */}
           {showTalkingMouth && (
             <div className="absolute inset-0 pointer-events-none">
               <span
                 className="absolute rounded-full"
                 style={{
-                  left: '41%',
-                  top: '53.5%',
-                  width: '15%',
-                  height: '10%',
+                  left: '41.5%',
+                  top: '51.5%',
+                  width: '16%',
+                  height: '11%',
                   background: '#04060d',
                   boxShadow: '0 0 3px 1.5px #04060d',
                 }}
               />
               <span
-                className="absolute rounded-full animate-aenzoria-mouth"
+                className="absolute flex items-center justify-center gap-[12%]"
                 style={{
-                  left: '44%',
-                  top: '55%',
-                  width: '9%',
-                  height: '7.2%',
-                  background:
-                    'linear-gradient(180deg, #cffafe 0%, #38bdf8 100%)',
-                  boxShadow: '0 0 6px rgba(56,189,248,0.95)',
+                  left: '43%',
+                  top: '52.5%',
+                  width: '13%',
+                  height: '9%',
                 }}
-              />
+              >
+                <span
+                  className="w-[24%] h-full rounded-full animate-aenzoria-voicebar"
+                  style={{
+                    background: 'linear-gradient(180deg, #cffafe 0%, #38bdf8 100%)',
+                    boxShadow: '0 0 5px rgba(56,189,248,0.95)',
+                    animationDelay: '0ms',
+                  }}
+                />
+                <span
+                  className="w-[24%] h-full rounded-full animate-aenzoria-voicebar"
+                  style={{
+                    background: 'linear-gradient(180deg, #e0f2fe 0%, #67e8f9 100%)',
+                    boxShadow: '0 0 6px rgba(103,232,249,1)',
+                    animationDelay: '95ms',
+                  }}
+                />
+                <span
+                  className="w-[24%] h-full rounded-full animate-aenzoria-voicebar"
+                  style={{
+                    background: 'linear-gradient(180deg, #cffafe 0%, #38bdf8 100%)',
+                    boxShadow: '0 0 5px rgba(56,189,248,0.95)',
+                    animationDelay: '185ms',
+                  }}
+                />
+              </span>
             </div>
           )}
 
@@ -505,13 +737,13 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 -right-1 text-[10px] font-bold text-[#1db954] pointer-events-none animate-aenzoria-glyph drop-shadow"
+                    className="absolute -top-1 -right-1 text-[10px] font-bold text-[#1db954] pointer-events-none animate-aenzoria-glyph drop-shadow"
                   >
                     ♪
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-2 left-0 text-[9px] font-bold text-[#38bdf8] pointer-events-none animate-aenzoria-glyph drop-shadow"
+                    className="absolute -top-1.5 left-0 text-[9px] font-bold text-[#38bdf8] pointer-events-none animate-aenzoria-glyph drop-shadow"
                     style={{ animationDelay: '520ms' }}
                   >
                     ♫
@@ -546,20 +778,20 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1 right-0 text-[9px] font-bold text-[#c4b5fd] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-0.5 right-0 text-[9px] font-bold text-[#c4b5fd] pointer-events-none animate-aenzoria-glyph"
                   >
                     z
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-2 right-2 text-[10px] font-bold text-[#a78bfa] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1.5 right-2 text-[10px] font-bold text-[#a78bfa] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '550ms' }}
                   >
                     Z
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-2.5 right-4 text-[8px] font-bold text-[#818cf8] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-2 right-4 text-[8px] font-bold text-[#818cf8] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '1100ms' }}
                   >
                     z
@@ -571,20 +803,20 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 -right-0.5 text-[10px] text-[#f472b6] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1 -right-0.5 text-[10px] text-[#f472b6] pointer-events-none animate-aenzoria-glyph"
                   >
                     ♥
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-2 left-0 text-[9px] text-[#fb7185] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1.5 left-0 text-[9px] text-[#fb7185] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '380ms' }}
                   >
                     ♥
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-2.5 right-2 text-[8px] text-[#38bdf8] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-2 right-2 text-[8px] text-[#38bdf8] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '760ms' }}
                   >
                     ✦
@@ -596,13 +828,13 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 -right-0.5 text-[10px] font-bold text-[#38bdf8] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1 -right-0.5 text-[10px] font-bold text-[#38bdf8] pointer-events-none animate-aenzoria-glyph"
                   >
                     ✦
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 left-0 text-[9px] font-bold text-[#a855f7] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1 left-0 text-[9px] font-bold text-[#a855f7] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '520ms' }}
                   >
                     ✧
@@ -614,13 +846,13 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 -right-0.5 text-[10px] font-bold text-[#f472b6] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1 -right-0.5 text-[10px] font-bold text-[#f472b6] pointer-events-none animate-aenzoria-glyph"
                   >
                     ★
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 left-0 text-[8px] font-bold text-[#38bdf8] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1 left-0 text-[8px] font-bold text-[#38bdf8] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '480ms' }}
                   >
                     ✦
@@ -632,13 +864,13 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-2 -right-0.5 text-[11px] font-bold text-[#fbbf24] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1.5 -right-0.5 text-[11px] font-bold text-[#fbbf24] pointer-events-none animate-aenzoria-glyph"
                   >
                     ✦
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-2 left-0 text-[9px] font-bold text-[#fde68a] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1.5 left-0 text-[9px] font-bold text-[#fde68a] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '450ms' }}
                   >
                     ✦
@@ -649,7 +881,7 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
               {(pose === 'curious' || pose === 'think') && (
                 <span
                   aria-hidden="true"
-                  className="absolute -top-1.5 -right-0.5 text-[11px] font-bold text-[#a78bfa] pointer-events-none animate-aenzoria-glyph"
+                  className="absolute -top-1 -right-0.5 text-[11px] font-bold text-[#a78bfa] pointer-events-none animate-aenzoria-glyph"
                 >
                   ?
                 </span>
@@ -659,13 +891,13 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
                 <>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 -right-0.5 text-[11px] font-bold text-[#fb923c] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1 -right-0.5 text-[11px] font-bold text-[#fb923c] pointer-events-none animate-aenzoria-glyph"
                   >
                     !
                   </span>
                   <span
                     aria-hidden="true"
-                    className="absolute -top-1.5 left-0 text-[10px] font-bold text-[#fbbf24] pointer-events-none animate-aenzoria-glyph"
+                    className="absolute -top-1 left-0 text-[10px] font-bold text-[#fbbf24] pointer-events-none animate-aenzoria-glyph"
                     style={{ animationDelay: '350ms' }}
                   >
                     !
@@ -676,14 +908,14 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
               {pose === 'laptop' && (
                 <span
                   aria-hidden="true"
-                  className="absolute -bottom-0.5 inset-x-1 h-1.5 rounded-full bg-[#38bdf8]/45 blur-[3px] pointer-events-none animate-aenzoria-aura"
+                  className="absolute -bottom-0.5 inset-x-1 h-1.5 rounded-full bg-[#38bdf8]/50 blur-[3px] pointer-events-none animate-aenzoria-aura"
                 />
               )}
 
               {isSmiling && pose === 'idle' && (
                 <span
                   aria-hidden="true"
-                  className="absolute -top-1.5 -right-0.5 text-[9px] font-bold text-[#67e8f9] pointer-events-none animate-aenzoria-glyph"
+                  className="absolute -top-1 -right-0.5 text-[9px] font-bold text-[#67e8f9] pointer-events-none animate-aenzoria-glyph"
                 >
                   ✦
                 </span>
@@ -695,3 +927,4 @@ export const AenzoriaMascot: React.FC<AenzoriaMascotProps> = ({
     </div>
   );
 };
+

@@ -219,6 +219,13 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
 
+  const getValidSpotifyClientId = () => {
+    const raw = (process.env.SPOTIFY_CLIENT_ID || '').trim();
+    if (!/^[a-zA-Z0-9]{16,64}$/.test(raw)) return '';
+    if (/^(invalid|null|undefined|placeholder|changeme|test|none)$/i.test(raw)) return '';
+    return raw;
+  };
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -226,14 +233,14 @@ async function startServer() {
       version: '1.5.2',
       repository: 'https://github.com/Crt2026/AENZORIA',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-      spotifyConfigured: Boolean(process.env.SPOTIFY_CLIENT_ID?.trim()),
+      spotifyConfigured: Boolean(getValidSpotifyClientId()),
     });
   });
 
   app.get('/api/spotify/config', (_req, res) => {
     const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
     res.json({
-      clientId: process.env.SPOTIFY_CLIENT_ID?.trim() || '',
+      clientId: getValidSpotifyClientId(),
       appUrl,
       callbackUrl: appUrl ? `${appUrl}/auth/spotify/callback` : '',
     });
@@ -263,7 +270,7 @@ async function startServer() {
         var payload = ${payloadJson};
         try {
           if (window.opener) {
-            window.opener.postMessage(payload, '*');
+            window.opener.postMessage(payload, window.location.origin);
           }
         } catch (e) {}
         try {
@@ -430,33 +437,39 @@ async function startServer() {
 
     const headers = { 'User-Agent': 'AENZORIA/1.5.2' };
     try {
-      const params = new URLSearchParams({
-        artist_name: artist,
-        track_name: title,
-      });
-      if (album) params.set('album_name', album);
-      if (duration > 0) params.set('duration', String(Math.round(duration)));
+      if (artist) {
+        const params = new URLSearchParams({
+          artist_name: artist,
+          track_name: title,
+        });
+        if (album) params.set('album_name', album);
+        if (duration > 0) params.set('duration', String(Math.round(duration)));
 
-      const r1 = await fetch(`https://lrclib.net/api/get?${params.toString()}`, {
-        headers,
-      });
-      if (r1.ok) {
-        const d1 = (await r1.json()) as {
-          syncedLyrics?: string;
-          plainLyrics?: string;
-        };
-        if (d1?.syncedLyrics || d1?.plainLyrics) {
-          return res.json({
-            syncedLyrics: d1.syncedLyrics || '',
-            plainLyrics: d1.plainLyrics || '',
-          });
+        const r1 = await fetch(`https://lrclib.net/api/get?${params.toString()}`, {
+          headers,
+          signal: AbortSignal.timeout(6000),
+        });
+        if (r1.ok) {
+          const d1 = (await r1.json()) as {
+            syncedLyrics?: string;
+            plainLyrics?: string;
+          };
+          if (d1?.syncedLyrics || d1?.plainLyrics) {
+            return res.json({
+              syncedLyrics: d1.syncedLyrics || '',
+              plainLyrics: d1.plainLyrics || '',
+            });
+          }
         }
       }
 
       const q = `${artist} ${title}`.trim();
       const r2 = await fetch(
         `https://lrclib.net/api/search?${new URLSearchParams({ q }).toString()}`,
-        { headers }
+        {
+          headers,
+          signal: AbortSignal.timeout(6000),
+        }
       );
       if (r2.ok) {
         const arr = (await r2.json()) as Array<{
@@ -474,18 +487,34 @@ async function startServer() {
             });
           }
         }
+      } else if (r2.status >= 500) {
+        return res
+          .status(503)
+          .json({ syncedLyrics: '', plainLyrics: '', offline: true });
       }
 
       return res.json({ syncedLyrics: '', plainLyrics: '' });
     } catch (err) {
       console.error('[AENZORIA /api/lyrics]', err);
-      return res.json({ syncedLyrics: '', plainLyrics: '' });
+      return res
+        .status(503)
+        .json({ syncedLyrics: '', plainLyrics: '', offline: true });
     }
   });
 
   app.get('/api/weather', async (req, res) => {
     const lat = Number(req.query.lat ?? -33.4489);
     const lon = Number(req.query.lon ?? -70.6693);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      return res.status(400).json({ error: 'Coordenadas inválidas' });
+    }
     try {
       const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(
         lat

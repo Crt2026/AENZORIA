@@ -100,8 +100,22 @@ declare global {
 }
 
 const SESSION_STORAGE_KEY = 'aenzoria_spotify_session_v1';
-const CONFIG_STORAGE_KEY = 'aenzoria_cfg_v1';
+const CONFIG_STORAGE_KEY = 'aenzoria_cfg_v131';
+const LEGACY_CONFIG_STORAGE_KEY = 'aenzoria_cfg_v1';
 const OAUTH_STORAGE_EVENT_KEY = 'aenzoria_spotify_oauth_event';
+
+export function isValidSpotifyClientId(raw?: string | null): boolean {
+  const clean = (raw || '').trim();
+  if (!/^[a-zA-Z0-9]{16,64}$/.test(clean)) return false;
+  if (
+    /^(invalid|null|undefined|placeholder|changeme|your_client_id|test|none|spotify_client_id)$/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
 
 const SPOTIFY_SCOPES = [
   'streaming',
@@ -211,10 +225,13 @@ function readStoredSession(): StoredSpotifySession | null {
 
 function readConfigSpotifyClientId(): string {
   try {
-    const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(CONFIG_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_CONFIG_STORAGE_KEY);
     if (!raw) return '';
     const parsed = JSON.parse(raw) as { spotify_client_id?: string };
-    return parsed?.spotify_client_id?.trim() || '';
+    const candidate = parsed?.spotify_client_id?.trim() || '';
+    return isValidSpotifyClientId(candidate) ? candidate : '';
   } catch {
     return '';
   }
@@ -249,15 +266,15 @@ export function getSpotifyRedirectUri(): string {
 }
 
 export async function resolveSpotifyClientId(overrideId?: string): Promise<string> {
-  if (overrideId?.trim()) return overrideId.trim();
+  if (isValidSpotifyClientId(overrideId)) return overrideId!.trim();
   const cfgId = readConfigSpotifyClientId();
-  if (cfgId) return cfgId;
-  if (spotifyClientIdUsed) return spotifyClientIdUsed;
+  if (isValidSpotifyClientId(cfgId)) return cfgId;
+  if (isValidSpotifyClientId(spotifyClientIdUsed)) return spotifyClientIdUsed;
   try {
     const res = await fetch('/api/spotify/config');
     if (res.ok) {
       const data = (await res.json()) as { clientId?: string };
-      if (data.clientId?.trim()) return data.clientId.trim();
+      if (isValidSpotifyClientId(data.clientId)) return data.clientId!.trim();
     }
   } catch {
     // Electron file:// or offline fallback
@@ -332,9 +349,7 @@ async function fetchProfileWithToken(token: string): Promise<SpotifyProfile | nu
     product: me.product,
     imageUrl: me.images?.[0]?.url,
   };
-  if (me.product && me.product.toLowerCase() !== 'premium') {
-    premiumRequired = true;
-  }
+  premiumRequired = Boolean(me.product && me.product.toLowerCase() !== 'premium');
   return prof;
 }
 
@@ -627,10 +642,15 @@ function isAllowedOAuthOrigin(origin: string): boolean {
 export async function connectSpotify(
   explicitClientId?: string
 ): Promise<SpotifyProfile | null> {
-  const clientId = await resolveSpotifyClientId(explicitClientId);
-  if (!clientId) {
+  if (explicitClientId?.trim() && !isValidSpotifyClientId(explicitClientId)) {
     throw new Error(
-      'Falta Spotify Client ID. Ingresa tu Client ID de Spotify Developer en Ajustes > Music and lyrics.'
+      'El Spotify Client ID ingresado no es válido. Copia el Client ID real desde Spotify Developer Dashboard (Ajustes > Music and lyrics).'
+    );
+  }
+  const clientId = await resolveSpotifyClientId(explicitClientId);
+  if (!isValidSpotifyClientId(clientId)) {
+    throw new Error(
+      'Debes ingresar tu Client ID de Spotify Developer en Ajustes > Music and lyrics para conectar tu cuenta.'
     );
   }
 
@@ -1005,8 +1025,8 @@ export async function openSpotifyApp(uriOrUrl?: string): Promise<boolean> {
     }
   }
 
-  window.open(toOpenUrl, '_blank', 'noopener,noreferrer');
-  return true;
+  const opened = window.open(toOpenUrl, '_blank', 'noopener,noreferrer');
+  return Boolean(opened);
 }
 
 export async function fetchSpotifyPlayback(): Promise<SpotifyPlaybackState | null> {
@@ -1176,12 +1196,15 @@ export async function spotifyControl(
     }
   };
 
-  const res = await sendApi();
+  let res = await sendApi();
   if (res.status === 404) {
     const targetId = await ensurePlayableDevice(true);
     if (targetId) {
-      await sendApi(targetId);
+      res = await sendApi(targetId);
     }
+  }
+  if (!res.ok && res.status !== 204) {
+    throw new Error(`Spotify control HTTP ${res.status}`);
   }
 }
 

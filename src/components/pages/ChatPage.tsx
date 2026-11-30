@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
+  ArrowDown,
   ArrowLeftRight,
   Calculator,
   Check,
@@ -12,6 +14,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import { ChatMessage } from '../../types/aenzoria';
@@ -31,10 +34,11 @@ interface ChatPageProps {
   isGenerating?: boolean;
   accent: string;
   assistantName: string;
-  inputRef?: React.RefObject<HTMLInputElement | null>;
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   onSendMessage: (text: string, attachment: PendingAttachment | null) => void;
   onStopGeneration?: () => void;
   onRegenerateLast?: () => void;
+  onSpeakMessage?: (text: string) => void;
   onClearChat: () => void;
 }
 
@@ -272,12 +276,17 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   onSendMessage,
   onStopGeneration,
   onRegenerateLast,
+  onSpeakMessage,
   onClearChat,
 }) => {
   const [text, setText] = useState('');
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [showScrollBtn, setShowScrollBtn] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const fileRef = useRef<HTMLInputElement>(null);
+  const localTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Omnibox & message copy badge
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -298,9 +307,24 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const [translatedText, setTranslatedText] = useState('');
   const [translating, setTranslating] = useState(false);
 
+  const syncTextareaHeight = (el?: HTMLTextAreaElement | null) => {
+    const ta = el || inputRef?.current || localTextareaRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(54, Math.max(28, ta.scrollHeight))}px`;
+  };
+
+  useEffect(() => {
+    syncTextareaHeight();
+  }, [text]);
+
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      setShowScrollBtn(false);
+    }
   }, [messages, typingText, isGenerating]);
 
   // Offline instant calculator
@@ -439,16 +463,34 @@ export const ChatPage: React.FC<ChatPageProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (isGenerating) {
       onStopGeneration?.();
       return;
     }
     if (!text.trim() && !attachment) return;
+    stickToBottomRef.current = true;
     onSendMessage(text.trim(), attachment);
     setText('');
     setAttachment(null);
+    window.requestAnimationFrame(() => syncTextareaHeight());
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (it.kind === 'file') {
+        const f = it.getAsFile();
+        if (f) {
+          e.preventDefault();
+          handleFilePick(f);
+          break;
+        }
+      }
+    }
   };
 
   const showQuickStarters =
@@ -549,11 +591,11 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             </div>
             <div className="flex-1 overflow-y-auto text-xs text-zinc-100 whitespace-pre-wrap leading-relaxed">
               {translating ? (
-                <span className="text-zinc-400">Traduciendo...</span>
+                <span className="text-zinc-400">Traduciendo</span>
               ) : translatedText ? (
                 translatedText
               ) : (
-                <span className="text-zinc-500">La traducción aparecerá aquí...</span>
+                <span className="text-zinc-500">La traducción aparecerá aquí</span>
               )}
             </div>
           </div>
@@ -563,10 +605,28 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   }
 
   return (
-    <div className="flex flex-col h-full gap-1.5 px-0.5 py-0.5">
+    <div
+      className="flex flex-col h-full gap-1.5 px-0.5 py-0.5 relative"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragOver(true);
+        }
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        if (e.dataTransfer?.files?.length) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragOver(false);
+          handleFilePick(e.dataTransfer.files[0]);
+        }
+      }}
+    >
       {/* Live Omnibox Instant Cards (Offline Math & Live Currency) */}
       {(mathResult || currencyResult || currencyLoading) && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-[#181926] border border-[#7c5cff]/40 shrink-0">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-[#161724] border border-[#7c5cff]/45 shrink-0">
           {mathResult ? (
             <>
               <div className="flex items-center gap-2 min-w-0">
@@ -592,9 +652,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
               </button>
             </>
           ) : currencyLoading ? (
-            <div className="flex items-center gap-2 text-xs text-zinc-400">
+            <div className="flex items-center gap-2 text-xs text-zinc-300">
               <Coins className="w-4 h-4 text-[#22C55E]" />
-              Consultando tipo de cambio en vivo...
+              Consultando tipo de cambio
             </div>
           ) : (
             currencyResult && (
@@ -627,130 +687,181 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       )}
 
       {/* Messages History */}
-      <div
-        ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto rounded-xl bg-[#101118] border border-white/8 p-2 space-y-2"
-      >
-        {messages.map((m, idx) => {
-          const isMe = m.role === 'user';
-          const isLastAssistant = idx === lastAssistantIdx;
-          const isActivelyStreaming = isGenerating && isLastAssistant;
-          return (
-            <div
-              key={m.id}
-              className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}
-            >
-              <div
-                className={`group relative max-w-[88%] rounded-xl px-2.5 py-1.5 text-[11px] leading-snug ${
-                  isMe
-                    ? 'bg-[#2b2257] text-white'
-                    : 'bg-[#191a24] text-zinc-100 border border-white/8'
-                }`}
+      <div className="relative flex-1 min-h-0">
+        <div
+          ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+            stickToBottomRef.current = atBottom;
+            setShowScrollBtn(!atBottom && messages.length > 2);
+          }}
+          className={`h-full overflow-y-auto rounded-xl bg-[#0c0d16]/95 border p-2 space-y-2 transition-colors ${
+            dragOver ? 'border-[#7c5cff]' : 'border-white/12'
+          }`}
+        >
+          {messages.map((m, idx) => {
+            const isMe = m.role === 'user';
+            const isLastAssistant = idx === lastAssistantIdx;
+            const isActivelyStreaming = isGenerating && isLastAssistant;
+            return (
+              <motion.div
+                key={m.id}
+                initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}
               >
-                <div className="flex items-center justify-between gap-3 mb-0.5">
-                  <span
-                    className="text-[10px] font-semibold inline-flex items-center gap-1"
-                    style={{ color: isMe ? '#c9b8ff' : accent }}
-                  >
-                    {!isMe && <Sparkles className="w-2.5 h-2.5" />}
-                    {isMe ? 'Tú' : assistantName} · {m.ts}
-                  </span>
+                <div
+                  className={`group relative max-w-[90%] rounded-xl px-2.5 py-1.5 text-[11px] leading-snug ${
+                    isMe
+                      ? 'bg-[#2b215c] text-white border border-[#7c5cff]/40'
+                      : 'bg-[#171825] text-zinc-100 border border-white/12'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3 mb-0.5">
+                    <span
+                      className="text-[10px] font-semibold inline-flex items-center gap-1"
+                      style={{ color: isMe ? '#d8ccff' : accent }}
+                    >
+                      {!isMe && <Sparkles className="w-2.5 h-2.5" />}
+                      {isMe ? 'Tú' : assistantName} · {m.ts}
+                    </span>
 
-                  {!isMe && m.text && !isActivelyStreaming && (
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button
-                        type="button"
-                        onClick={() => copyQuick(m.text, m.id)}
-                        title="Copiar respuesta"
-                        className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+                    {!isMe && m.text && !isActivelyStreaming && (
+                      <div
+                        className={`flex items-center gap-1 transition-opacity ${
+                          isLastAssistant
+                            ? 'opacity-70 group-hover:opacity-100'
+                            : 'opacity-0 group-hover:opacity-100'
+                        }`}
                       >
-                        {copiedId === m.id ? (
-                          <Check className="w-2.5 h-2.5 text-[#22c55e]" />
-                        ) : (
-                          <Copy className="w-2.5 h-2.5" />
+                        {onSpeakMessage && (
+                          <button
+                            type="button"
+                            onClick={() => onSpeakMessage(m.text)}
+                            title="Leer en voz alta"
+                            className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            <Volume2 className="w-2.5 h-2.5" />
+                          </button>
                         )}
-                      </button>
-                      {isLastAssistant && idx > 0 && onRegenerateLast && (
                         <button
                           type="button"
-                          onClick={onRegenerateLast}
-                          title="Regenerar respuesta"
+                          onClick={() => copyQuick(m.text, m.id)}
+                          title="Copiar respuesta"
                           className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
                         >
-                          <RotateCcw className="w-2.5 h-2.5" />
+                          {copiedId === m.id ? (
+                            <Check className="w-2.5 h-2.5 text-[#22c55e]" />
+                          ) : (
+                            <Copy className="w-2.5 h-2.5" />
+                          )}
                         </button>
-                      )}
+                        {isLastAssistant && idx > 0 && onRegenerateLast && (
+                          <button
+                            type="button"
+                            onClick={onRegenerateLast}
+                            title="Regenerar respuesta"
+                            className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {m.attachmentPreview && (
+                    <img
+                      src={m.attachmentPreview}
+                      alt={m.attachmentName || 'Adjunto'}
+                      className="max-h-28 rounded-lg mb-1.5 object-contain"
+                    />
+                  )}
+                  {m.attachmentName && !m.attachmentPreview && (
+                    <div className="text-[10px] text-zinc-300 mb-1">
+                      Adjunto: {m.attachmentName}
                     </div>
                   )}
+
+                  {isMe ? (
+                    <div className="whitespace-pre-wrap break-words">{m.text}</div>
+                  ) : (
+                    <FormattedMessageBody
+                      text={m.text}
+                      msgId={m.id}
+                      copiedKey={copiedId}
+                      onCopy={copyQuick}
+                      streaming={isActivelyStreaming}
+                    />
+                  )}
                 </div>
+              </motion.div>
+            );
+          })}
 
-                {m.attachmentPreview && (
-                  <img
-                    src={m.attachmentPreview}
-                    alt={m.attachmentName || 'Adjunto'}
-                    className="max-h-28 rounded-lg mb-1.5 object-contain"
-                  />
-                )}
-                {m.attachmentName && !m.attachmentPreview && (
-                  <div className="text-[10px] text-zinc-400 mb-1">
-                    Adjunto: {m.attachmentName}
-                  </div>
-                )}
-
-                {isMe ? (
-                  <div className="whitespace-pre-wrap break-words">{m.text}</div>
-                ) : (
-                  <FormattedMessageBody
-                    text={m.text}
-                    msgId={m.id}
-                    copiedKey={copiedId}
-                    onCopy={copyQuick}
-                    streaming={isActivelyStreaming}
-                  />
-                )}
-              </div>
+          {showQuickStarters && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {QUICK_PROMPTS.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => {
+                    stickToBottomRef.current = true;
+                    onSendMessage(q, null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#181928] hover:bg-[#222438] border border-white/14 text-[10px] text-zinc-200 hover:text-white transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                >
+                  {q}
+                </button>
+              ))}
             </div>
-          );
-        })}
+          )}
 
-        {showQuickStarters && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {QUICK_PROMPTS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                onClick={() => onSendMessage(q, null)}
-                className="px-2 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[10px] text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-        )}
+          {typingText && (
+            <div className="flex items-center gap-2 px-2 py-1 text-[11px] text-zinc-200">
+              <span className="flex items-center gap-0.5" aria-hidden="true">
+                <span
+                  className="w-1.5 h-1.5 rounded-full animate-bounce"
+                  style={{ backgroundColor: accent, animationDelay: '0ms' }}
+                />
+                <span
+                  className="w-1.5 h-1.5 rounded-full animate-bounce"
+                  style={{ backgroundColor: accent, animationDelay: '150ms' }}
+                />
+                <span
+                  className="w-1.5 h-1.5 rounded-full animate-bounce"
+                  style={{ backgroundColor: accent, animationDelay: '300ms' }}
+                />
+              </span>
+              <span>{typingText}</span>
+            </div>
+          )}
+        </div>
 
-        {typingText && (
-          <div className="flex items-center gap-2 px-2 py-1 text-[11px] text-zinc-300">
-            <span className="flex items-center gap-0.5" aria-hidden="true">
-              <span
-                className="w-1.5 h-1.5 rounded-full animate-bounce"
-                style={{ backgroundColor: accent, animationDelay: '0ms' }}
-              />
-              <span
-                className="w-1.5 h-1.5 rounded-full animate-bounce"
-                style={{ backgroundColor: accent, animationDelay: '150ms' }}
-              />
-              <span
-                className="w-1.5 h-1.5 rounded-full animate-bounce"
-                style={{ backgroundColor: accent, animationDelay: '300ms' }}
-              />
-            </span>
-            <span>{typingText}</span>
-          </div>
+        {showScrollBtn && (
+          <button
+            type="button"
+            onClick={() => {
+              const el = scrollRef.current;
+              if (el) {
+                el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+              }
+              stickToBottomRef.current = true;
+              setShowScrollBtn(false);
+            }}
+            title="Ir al último mensaje"
+            aria-label="Ir al final"
+            className="absolute bottom-2 right-2 w-6 h-6 rounded-full bg-[#1b1c2c] hover:bg-[#272940] border border-white/18 text-white flex items-center justify-center shadow-lg cursor-pointer transition-transform active:scale-90"
+          >
+            <ArrowDown className="w-3 h-3" />
+          </button>
         )}
       </div>
 
       {attachment && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-white/8 border border-white/10 text-xs text-zinc-200">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-[#191a28] border border-white/14 text-xs text-zinc-100 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             {attachment.previewUrl && (
               <img
@@ -774,14 +885,14 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </div>
       )}
 
-      {/* Smart Input Bar */}
-      <form onSubmit={handleSubmit} className="flex items-center gap-1.5 shrink-0">
+      {/* Smart Input Bar (auto-grow textarea, paste image, ArrowUp recall, Tab translate) */}
+      <form onSubmit={handleSubmit} className="flex items-end gap-1.5 shrink-0">
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
           aria-label="Adjuntar archivo"
-          title="Adjuntar imagen o documento"
-          className="w-7 h-7 rounded-full bg-white/8 hover:bg-white/14 text-zinc-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          title="Adjuntar o pegar imagen/documento (Ctrl+V)"
+          className="w-7 h-7 rounded-full bg-[#181926] hover:bg-[#222436] border border-white/10 text-zinc-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
         >
           <Paperclip className="w-3.5 h-3.5" />
         </button>
@@ -803,25 +914,47 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             setTranslateMode(true);
           }}
           title="Traductor instantáneo (o presiona Tab)"
-          className="px-2 h-7 rounded-full bg-white/8 hover:bg-white/14 text-zinc-300 hover:text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+          className="px-2 h-7 rounded-full bg-[#181926] hover:bg-[#222436] border border-white/10 text-zinc-200 hover:text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
         >
           <Languages className="w-3 h-3 text-[#7c5cff]" />
           <span>Tab</span>
         </button>
-        <input
-          ref={inputRef}
-          type="text"
+        <textarea
+          ref={(el) => {
+            localTextareaRef.current = el;
+            if (inputRef) {
+              (inputRef as React.MutableRefObject<HTMLTextAreaElement | null>).current =
+                el;
+            }
+          }}
+          rows={1}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onPaste={handlePaste}
           onKeyDown={(e) => {
             if (e.key === 'Tab') {
               e.preventDefault();
               setSourceText(text);
               setTranslateMode(true);
+              return;
+            }
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              handleSubmit();
+              return;
+            }
+            if (e.key === 'ArrowUp' && !text) {
+              for (let i = messages.length - 1; i >= 0; i -= 1) {
+                if (messages[i].role === 'user' && messages[i].text) {
+                  e.preventDefault();
+                  setText(messages[i].text);
+                  break;
+                }
+              }
             }
           }}
-          placeholder={`Pregunta a ${assistantName}, calcula o presiona Tab para traducir...`}
-          className="flex-1 bg-[#1b1b24] border border-white/10 rounded-full px-3 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7c5cff]"
+          placeholder={`Pregunta a ${assistantName}, pega imagen o Tab para traducir`}
+          className="flex-1 bg-[#161724] border border-white/14 rounded-2xl px-3 py-1.5 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7c5cff] resize-none leading-snug max-h-[54px] overflow-y-auto"
         />
         {messages.length > 1 && !isGenerating && (
           <button
@@ -829,7 +962,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             onClick={onClearChat}
             aria-label="Limpiar chat"
             title="Limpiar chat"
-            className="w-7 h-7 rounded-full bg-white/6 hover:bg-white/12 text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className="w-7 h-7 rounded-full bg-[#181926] hover:bg-[#222436] border border-white/10 text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -837,8 +970,8 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         <button
           type="submit"
           aria-label={isGenerating ? 'Detener respuesta' : 'Enviar'}
-          title={isGenerating ? 'Detener respuesta' : 'Enviar'}
-          className="w-7 h-7 rounded-full text-white flex items-center justify-center transition-transform active:scale-95 cursor-pointer shrink-0"
+          title={isGenerating ? 'Detener respuesta' : 'Enviar (Enter)'}
+          className="w-7 h-7 rounded-full text-white flex items-center justify-center transition-transform active:scale-95 cursor-pointer shrink-0 shadow-sm"
           style={{
             backgroundColor: isGenerating ? '#ef4444' : accent,
           }}

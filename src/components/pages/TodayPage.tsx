@@ -71,7 +71,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
   return (
     <div className="grid grid-cols-2 gap-2.5 h-full px-1 py-0.5">
       {/* Left Column: Notifications & Gmail */}
-      <div className="flex flex-col min-h-0 rounded-xl bg-[#13141c] border border-white/8 p-2">
+      <div className="flex flex-col min-h-0 rounded-xl bg-[#141520] border border-white/12 p-2">
         <div className="flex items-center justify-between mb-1">
           <div className="flex items-center gap-1 text-[11px] font-semibold text-zinc-200">
             <Bell className="w-3 h-3 text-[#0ea5e9]" />
@@ -145,7 +145,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
       </div>
 
       {/* Right Column: Live Monthly Calendar */}
-      <div className="flex flex-col min-h-0 rounded-xl bg-[#13141c] border border-white/8 p-2 justify-between gap-1">
+      <div className="flex flex-col min-h-0 rounded-xl bg-[#141520] border border-white/12 p-2 justify-between gap-1">
         <div className="min-h-0 overflow-y-auto">
           <div className="flex items-center justify-between mb-1">
             <span className="text-[11px] font-display font-bold text-white truncate">

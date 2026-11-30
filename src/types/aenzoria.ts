@@ -303,7 +303,7 @@ export const DEFAULT_CONFIG: AenzoriaConfig = {
   hud_bluetooth: true,
   pos: 'Centro',
   notch_scale: '100%',
-  opacity: 96,
+  opacity: 100,
   ring_mode: 'Auto',
   pomo_work: 25,
   pomo_break: 5,
@@ -317,7 +317,12 @@ export const DEFAULT_CONFIG: AenzoriaConfig = {
   water_bottle_ml: 500,
   water_start: '08:00',
   water_end: '17:00',
-  water_day: new Date().toISOString().slice(0, 10),
+  water_day: (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+      d.getDate()
+    ).padStart(2, '0')}`;
+  })(),
   water_ml: 0,
   rest_on: false,
   rest_min: 20,

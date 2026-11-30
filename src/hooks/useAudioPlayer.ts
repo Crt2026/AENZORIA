@@ -78,11 +78,11 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     };
   }, []);
 
-  // Event-driven subscription to Windows SMTC updates (0 polling)
+  // Event-driven subscription to Windows SMTC updates + immediate refresh on mount
   useEffect(() => {
     const bridge = window.aenzoriaElectron;
     if (!bridge?.onSmtcUpdate) return;
-    return bridge.onSmtcUpdate((state) => {
+    const unsub = bridge.onSmtcUpdate((state) => {
       if (state?.available && state.title) {
         setSmtcState(state);
         if (
@@ -95,6 +95,10 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
         setSmtcState(null);
       }
     });
+    bridge.smtcControl?.('refresh').catch(() => {
+      bridge.refreshSystemState?.(false).catch(() => {});
+    });
+    return unsub;
   }, []);
 
   // Poll Spotify Web API only when connected (relaxed interval when Notch is collapsed)
@@ -218,7 +222,7 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
             smtcState?.durationSec &&
             smtcState.durationSec > 0
               ? smtcState.durationSec
-              : spotifyState.durationSec,
+              : spotifyState.durationSec || 0,
           artworkUrl:
             spotifyState.artworkUrl ||
             (smtcSpotifyActive ? smtcState?.artworkUrl || undefined : undefined),
@@ -230,12 +234,15 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
       ? {
           id: `smtc-${smtcState.title}-${smtcState.artist}`,
           title: smtcState.title,
-          artist: smtcState.artist || 'Windows Media',
+          artist: smtcState.artist || (smtcSpotifyActive ? 'Spotify Desktop' : 'Windows Media'),
           album: smtcState.album || smtcState.sourceApp || 'Windows',
-          durationSec: Math.max(1, smtcState.durationSec || 180),
+          durationSec:
+            smtcState.durationSec && smtcState.durationSec > 0
+              ? smtcState.durationSec
+              : 0,
           artworkUrl: smtcState.artworkUrl || undefined,
           source: 'smtc',
-          coverColor: '#7c5cff',
+          coverColor: smtcSpotifyActive ? '#1db954' : '#7c5cff',
         }
       : localTrack;
 
@@ -263,6 +270,14 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   const spotifyDeviceName =
     spotifyState?.deviceName ||
     (smtcSpotifyActive ? 'Spotify Desktop PC' : null);
+
+  const shouldPreferSmtc = Boolean(
+    window.aenzoriaElectron?.smtcControl &&
+      (activeTrack?.source === 'smtc' ||
+        (activeTrack?.source === 'spotify' &&
+          !isNotchSdkActive &&
+          (smtcSpotifyActive || spotifyPremiumRequired)))
+  );
 
   useEffect(() => {
     if (audioElRef.current) {
@@ -293,17 +308,22 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   }, [localTrack?.id, localTrack?.src, localPlaying]);
 
   const nextTrack = useCallback(() => {
-    if (activeTrack?.source === 'spotify') {
-      spotifyControl('next')
-        .then(() => setSpotifySyncTick((t) => t + 1))
-        .catch(() => {});
-      return;
-    }
-    if (activeTrack?.source === 'smtc') {
+    if (shouldPreferSmtc || activeTrack?.source === 'smtc') {
       window.aenzoriaElectron?.smtcControl('next').catch(() => {});
       return;
     }
-    if (localTracks.length === 0) return;
+    if (activeTrack?.source === 'spotify') {
+      spotifyControl('next')
+        .then(() => setSpotifySyncTick((t) => t + 1))
+        .catch(() => {
+          window.aenzoriaElectron?.smtcControl?.('next').catch(() => {});
+        });
+      return;
+    }
+    if (localTracks.length === 0) {
+      window.aenzoriaElectron?.smtcControl?.('next').catch(() => {});
+      return;
+    }
     setLocalPositionSec(0);
     setCurrentIndex((prev) => {
       if (localTracks.length <= 1) return prev;
@@ -314,23 +334,28 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
       }
       return (prev + 1) % localTracks.length;
     });
-  }, [activeTrack?.source, localTracks.length, shuffle]);
+  }, [activeTrack?.source, localTracks.length, shouldPreferSmtc, shuffle]);
 
   const prevTrack = useCallback(() => {
-    if (activeTrack?.source === 'spotify') {
-      spotifyControl('prev')
-        .then(() => setSpotifySyncTick((t) => t + 1))
-        .catch(() => {});
-      return;
-    }
-    if (activeTrack?.source === 'smtc') {
+    if (shouldPreferSmtc || activeTrack?.source === 'smtc') {
       window.aenzoriaElectron?.smtcControl('prev').catch(() => {});
       return;
     }
-    if (localTracks.length === 0) return;
+    if (activeTrack?.source === 'spotify') {
+      spotifyControl('prev')
+        .then(() => setSpotifySyncTick((t) => t + 1))
+        .catch(() => {
+          window.aenzoriaElectron?.smtcControl?.('prev').catch(() => {});
+        });
+      return;
+    }
+    if (localTracks.length === 0) {
+      window.aenzoriaElectron?.smtcControl?.('prev').catch(() => {});
+      return;
+    }
     setLocalPositionSec(0);
     setCurrentIndex((prev) => (prev - 1 + localTracks.length) % localTracks.length);
-  }, [activeTrack?.source, localTracks.length]);
+  }, [activeTrack?.source, localTracks.length, shouldPreferSmtc]);
 
   useEffect(() => {
     if (!localPlaying || !localTrack?.src) return;
@@ -363,40 +388,66 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   }, [localPlaying, localTrack, currentIndex, repeat, nextTrack, localTracks.length]);
 
   const togglePlay = useCallback(() => {
+    if (shouldPreferSmtc || activeTrack?.source === 'smtc') {
+      const nextPlaying = !playing;
+      setSmtcState((p) => (p ? { ...p, playing: nextPlaying } : p));
+      if (activeTrack?.source === 'spotify') {
+        setSpotifyState((p) => (p ? { ...p, playing: nextPlaying } : p));
+      }
+      window.aenzoriaElectron
+        ?.smtcControl(nextPlaying ? 'play' : 'pause')
+        .catch(() => {
+          window.aenzoriaElectron?.smtcControl?.('playPause').catch(() => {});
+        });
+      return;
+    }
     if (activeTrack?.source === 'spotify') {
-      const action = spotifyState?.playing ? 'pause' : 'play';
+      const action = playing ? 'pause' : 'play';
       setSpotifyState((p) => (p ? { ...p, playing: !p.playing } : p));
       spotifyControl(action)
         .then(() => setSpotifySyncTick((t) => t + 1))
-        .catch(() => {});
-      return;
-    }
-    if (activeTrack?.source === 'smtc') {
-      setSmtcState((p) => (p ? { ...p, playing: !p.playing } : p));
-      window.aenzoriaElectron?.smtcControl('playPause').catch(() => {});
+        .catch(() => {
+          window.aenzoriaElectron?.smtcControl?.(action).catch(() => {});
+        });
       return;
     }
     if (!localTrack && spotifyConnected) {
       spotifyControl('play')
         .then(() => setSpotifySyncTick((t) => t + 1))
-        .catch(() => {});
+        .catch(() => {
+          window.aenzoriaElectron?.smtcControl?.('playPause').catch(() => {});
+        });
       return;
     }
-    if (!localTrack) return;
+    if (!localTrack) {
+      window.aenzoriaElectron?.smtcControl?.('playPause').catch(() => {});
+      return;
+    }
     setLocalPlaying((p) => !p);
-  }, [activeTrack?.source, localTrack, spotifyConnected, spotifyState?.playing]);
+  }, [
+    activeTrack?.source,
+    localTrack,
+    playing,
+    shouldPreferSmtc,
+    spotifyConnected,
+  ]);
 
   const seek = useCallback(
     (sec: number) => {
       const clamped = Math.max(0, Math.min(durationSec || 0, sec));
-      if (activeTrack?.source === 'spotify') {
-        setSpotifyState((p) => (p ? { ...p, positionSec: clamped } : p));
-        spotifyControl('seek', clamped).catch(() => {});
+      if (shouldPreferSmtc || activeTrack?.source === 'smtc') {
+        setSmtcState((p) => (p ? { ...p, positionSec: clamped } : p));
+        if (activeTrack?.source === 'spotify') {
+          setSpotifyState((p) => (p ? { ...p, positionSec: clamped } : p));
+        }
+        window.aenzoriaElectron?.smtcControl('seek', clamped).catch(() => {});
         return;
       }
-      if (activeTrack?.source === 'smtc') {
-        setSmtcState((p) => (p ? { ...p, positionSec: clamped } : p));
-        window.aenzoriaElectron?.smtcControl('seek', clamped).catch(() => {});
+      if (activeTrack?.source === 'spotify') {
+        setSpotifyState((p) => (p ? { ...p, positionSec: clamped } : p));
+        spotifyControl('seek', clamped).catch(() => {
+          window.aenzoriaElectron?.smtcControl?.('seek', clamped).catch(() => {});
+        });
         return;
       }
       setLocalPositionSec(clamped);
@@ -404,45 +455,51 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
         audioElRef.current.currentTime = clamped;
       }
     },
-    [activeTrack?.source, durationSec, localTrack?.src]
+    [activeTrack?.source, durationSec, localTrack?.src, shouldPreferSmtc]
   );
 
   const setVolume = useCallback(
     (vol: number) => {
       const clamped = Math.max(0, Math.min(100, Math.round(vol)));
       setVolumeState(clamped);
-      if (activeTrack?.source === 'spotify') {
+      if (activeTrack?.source === 'spotify' && isNotchSdkActive) {
         spotifyControl('volume', clamped).catch(() => {});
       } else if (window.aenzoriaElectron?.setSystemVolume) {
         window.aenzoriaElectron.setSystemVolume(clamped).catch(() => {});
+      } else if (activeTrack?.source === 'spotify') {
+        spotifyControl('volume', clamped).catch(() => {});
       }
     },
-    [activeTrack?.source]
+    [activeTrack?.source, isNotchSdkActive]
   );
 
   const toggleShuffle = useCallback(() => {
     setShuffle((prev) => {
       const next = !prev;
-      if (activeTrack?.source === 'spotify') {
-        spotifyControl('shuffle', next).catch(() => {});
-      } else if (activeTrack?.source === 'smtc') {
+      if (shouldPreferSmtc || activeTrack?.source === 'smtc') {
         window.aenzoriaElectron?.smtcControl('shuffle', next).catch(() => {});
+      } else if (activeTrack?.source === 'spotify') {
+        spotifyControl('shuffle', next).catch(() => {
+          window.aenzoriaElectron?.smtcControl?.('shuffle', next).catch(() => {});
+        });
       }
       return next;
     });
-  }, [activeTrack?.source]);
+  }, [activeTrack?.source, shouldPreferSmtc]);
 
   const toggleRepeat = useCallback(() => {
     setRepeat((prev) => {
       const next = !prev;
-      if (activeTrack?.source === 'spotify') {
-        spotifyControl('repeat', next).catch(() => {});
-      } else if (activeTrack?.source === 'smtc') {
+      if (shouldPreferSmtc || activeTrack?.source === 'smtc') {
         window.aenzoriaElectron?.smtcControl('repeat', next).catch(() => {});
+      } else if (activeTrack?.source === 'spotify') {
+        spotifyControl('repeat', next).catch(() => {
+          window.aenzoriaElectron?.smtcControl?.('repeat', next).catch(() => {});
+        });
       }
       return next;
     });
-  }, [activeTrack?.source]);
+  }, [activeTrack?.source, shouldPreferSmtc]);
 
   const selectTrack = useCallback((idx: number) => {
     setCurrentIndex(idx);

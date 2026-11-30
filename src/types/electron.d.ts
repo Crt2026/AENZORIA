@@ -89,6 +89,7 @@ export interface AenzoriaElectronBridge {
       pos?: 'Izquierda' | 'Centro' | 'Derecha';
       style?: 'Classic' | 'Floating';
       monitor?: number;
+      hud?: boolean;
     }
   ) => void;
   getDisplays: () => Promise<DisplayInfo[]>;
@@ -102,7 +103,16 @@ export interface AenzoriaElectronBridge {
   setAutoLaunch: (enabled: boolean) => Promise<boolean>;
   getAutoLaunch: () => Promise<boolean>;
   smtcControl: (
-    command: 'playPause' | 'next' | 'prev' | 'seek' | 'shuffle' | 'repeat',
+    command:
+      | 'playPause'
+      | 'play'
+      | 'pause'
+      | 'next'
+      | 'prev'
+      | 'seek'
+      | 'shuffle'
+      | 'repeat'
+      | 'refresh',
     value?: number | boolean
   ) => Promise<boolean>;
   onSmtcUpdate: (cb: (state: SmtcMediaState) => void) => () => void;
@@ -158,6 +168,7 @@ export interface AenzoriaElectronBridge {
     tone?: string;
     name?: string;
     extra?: string;
+    contextNote?: string;
     attachment?: {
       filename?: string;
       mimeType?: string;
@@ -172,6 +183,7 @@ export interface AenzoriaElectronBridge {
     tone?: string;
     name?: string;
     extra?: string;
+    contextNote?: string;
     attachment?: {
       filename?: string;
       mimeType?: string;

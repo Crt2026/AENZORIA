@@ -190,7 +190,7 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
           <Download className="w-4 h-4 shrink-0" />
           <span>
             {downloadingZip
-              ? 'Preparando descarga para PC…'
+              ? 'Preparando descarga para PC'
               : release?.available
               ? `Descargar AENZORIA ${version} (.zip)`
               : `Descargar AENZORIA ${version} para PC (.zip)`}

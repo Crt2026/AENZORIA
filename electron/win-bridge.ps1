@@ -176,6 +176,8 @@ function Await-WinRTAction($op) {
 $script:SmtcManager = $null
 $script:ActiveSmtcSession = $null
 $script:AttachedSessionIds = @()
+$script:SmtcActiveFlag = $false
+$script:LastPowerPollAt = [DateTime]::UtcNow
 
 function Get-BestSmtcSession {
     if ($null -eq $script:SmtcManager) { return $null }
@@ -218,6 +220,7 @@ function Emit-SmtcState {
         if ($null -eq $session) {
             $script:LastArtworkKey = ''
             $script:LastArtworkUrl = ''
+            $script:SmtcActiveFlag = $false
             Emit-Json @{ type = 'smtc'; available = $false }
             return
         }
@@ -234,26 +237,39 @@ function Emit-SmtcState {
         if ($artKey -ne $script:LastArtworkKey) {
             $script:LastArtworkKey = $artKey
             $script:LastArtworkUrl = ''
-            if ($null -ne $props.Thumbnail) {
-                try {
-                    $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+        }
+
+        # Retry thumbnail read if track changed OR Spotify attached Thumbnail asynchronously after metadata
+        if ([string]::IsNullOrEmpty($script:LastArtworkUrl) -and $null -ne $props.Thumbnail) {
+            try {
+                $stream = Await-WinRT ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+                if ($null -ne $stream) {
                     $size = [uint32]$stream.Size
-                    if ($size -gt 0 -and $size -lt 1200000) {
+                    if ($size -gt 0 -and $size -lt 1800000) {
                         $reader = New-Object Windows.Storage.Streams.DataReader($stream.GetInputStreamAt(0))
                         $loaded = Await-WinRT ($reader.LoadAsync($size)) ([uint32])
                         $bytes = New-Object byte[] $loaded
                         $reader.ReadBytes($bytes)
                         $b64 = [Convert]::ToBase64String($bytes)
-                        $script:LastArtworkUrl = "data:image/png;base64,$b64"
+                        $ct = [string]$stream.ContentType
+                        if ([string]::IsNullOrWhiteSpace($ct) -or $ct -notmatch '^image/') {
+                            $ct = 'image/png'
+                        }
+                        $script:LastArtworkUrl = "data:${ct};base64,$b64"
                     }
                     $stream.Dispose()
-                } catch {}
-            }
+                }
+            } catch {}
         }
 
+        $startSec = [double]$timeline.StartTime.TotalSeconds
+        $endSec = [double]$timeline.EndTime.TotalSeconds
         $posSec = [double]$timeline.Position.TotalSeconds
-        $durSec = [double]$timeline.EndTime.TotalSeconds
-        if ($status -eq 'Playing' -and $null -ne $timeline.LastUpdatedTime) {
+        $durSec = if ($endSec -gt $startSec) { $endSec - $startSec } else { $endSec }
+        if ($startSec -gt 0 -and $posSec -ge $startSec) {
+            $posSec = $posSec - $startSec
+        }
+        if ($status -eq 'Playing' -and $null -ne $timeline.LastUpdatedTime -and $timeline.LastUpdatedTime.Year -gt 2000) {
             try {
                 $elapsed = ([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalSeconds
                 if ($elapsed -gt 0 -and $elapsed -lt 36000) {
@@ -263,9 +279,12 @@ function Emit-SmtcState {
         }
         if ($durSec -gt 0 -and $posSec -gt $durSec) { $posSec = $durSec }
 
+        $isAvailable = (-not [string]::IsNullOrWhiteSpace($title)) -and ($status -ne 'Closed')
+        $script:SmtcActiveFlag = ($status -eq 'Playing') -or $isAvailable
+
         Emit-Json @{
             type = 'smtc'
-            available = $true
+            available = $isAvailable
             playing = ($status -eq 'Playing')
             title = $title
             artist = $artist
@@ -627,14 +646,21 @@ $null = $psReader.AddScript({
 }).AddArgument($script:CmdQueue).AddArgument($script:WakeEvent)
 $null = $psReader.BeginInvoke()
 
-# Main Event-Driven Loop (blocks on kernel AutoResetEvent; 30s wake only checks lightweight in-memory battery %)
+# Main Event-Driven Loop (blocks on kernel AutoResetEvent; 1.8s sync while media active, 30s idle otherwise)
 while ($true) {
-    $signaled = $script:WakeEvent.WaitOne(30000)
+    $waitMs = if ($script:SmtcActiveFlag) { 1800 } else { 30000 }
+    $signaled = $script:WakeEvent.WaitOne($waitMs)
     if (-not $signaled) {
-        $curPwr = Get-PowerState
-        $curKey = "$($curPwr.hasBattery)|$($curPwr.percent)|$($curPwr.charging)"
-        if ($curKey -ne $script:LastPowerKey) {
-            Signal-Work 'system'
+        if ($script:SmtcActiveFlag) {
+            Emit-SmtcState
+        }
+        if (([DateTime]::UtcNow - $script:LastPowerPollAt).TotalSeconds -ge 28) {
+            $script:LastPowerPollAt = [DateTime]::UtcNow
+            $curPwr = Get-PowerState
+            $curKey = "$($curPwr.hasBattery)|$($curPwr.percent)|$($curPwr.charging)"
+            if ($curKey -ne $script:LastPowerKey) {
+                Signal-Work 'system'
+            }
         }
     }
 
@@ -663,27 +689,49 @@ while ($true) {
                     Emit-SystemSnapshot $false
                 }
                 'smtc' {
-                    if ($null -ne $script:SmtcManager) {
+                    $sub = [string]$req.action
+                    if ($null -ne $script:SmtcManager -and $sub -ne 'refresh') {
                         $s = Get-BestSmtcSession
                         if ($null -ne $s) {
-                            $sub = [string]$req.action
-                            if ($sub -eq 'playPause') { $null = $s.TryTogglePlayPauseAsync() }
-                            elseif ($sub -eq 'next') { $null = $s.TrySkipNextAsync() }
-                            elseif ($sub -eq 'prev') { $null = $s.TrySkipPreviousAsync() }
-                            elseif ($sub -eq 'seek') {
-                                $ticks = [int64]([math]::Max(0, [double]$req.value) * 10000000)
-                                $null = $s.TryChangePlaybackPositionAsync($ticks)
-                            }
-                            elseif ($sub -eq 'shuffle') {
-                                $null = $s.TryChangeShuffleActiveAsync([bool]$req.value)
-                            }
-                            elseif ($sub -eq 'repeat') {
-                                $mode = if ([bool]$req.value) { [Windows.Media.MediaPlaybackAutoRepeatMode]::Track } else { [Windows.Media.MediaPlaybackAutoRepeatMode]::None }
-                                $null = $s.TryChangeAutoRepeatModeAsync($mode)
-                            }
+                            try {
+                                if ($sub -eq 'playPause') {
+                                    $null = Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])
+                                } elseif ($sub -eq 'play') {
+                                    $ok = Await-WinRT ($s.TryPlayAsync()) ([bool])
+                                    if (-not $ok) {
+                                        $pbNow = $s.GetPlaybackInfo()
+                                        if ([string]$pbNow.PlaybackStatus -ne 'Playing') {
+                                            $null = Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])
+                                        }
+                                    }
+                                } elseif ($sub -eq 'pause') {
+                                    $ok = Await-WinRT ($s.TryPauseAsync()) ([bool])
+                                    if (-not $ok) {
+                                        $pbNow = $s.GetPlaybackInfo()
+                                        if ([string]$pbNow.PlaybackStatus -eq 'Playing') {
+                                            $null = Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])
+                                        }
+                                    }
+                                } elseif ($sub -eq 'next') {
+                                    $null = Await-WinRT ($s.TrySkipNextAsync()) ([bool])
+                                } elseif ($sub -eq 'prev') {
+                                    $null = Await-WinRT ($s.TrySkipPreviousAsync()) ([bool])
+                                } elseif ($sub -eq 'seek') {
+                                    $timelineNow = $s.GetTimelineProperties()
+                                    $baseSec = if ($timelineNow.StartTime.TotalSeconds -gt 0) { [double]$timelineNow.StartTime.TotalSeconds } else { 0 }
+                                    $ticks = [int64](($baseSec + [math]::Max(0, [double]$req.value)) * 10000000)
+                                    $null = Await-WinRT ($s.TryChangePlaybackPositionAsync($ticks)) ([bool])
+                                } elseif ($sub -eq 'shuffle') {
+                                    $null = Await-WinRT ($s.TryChangeShuffleActiveAsync([bool]$req.value)) ([bool])
+                                } elseif ($sub -eq 'repeat') {
+                                    $mode = if ([bool]$req.value) { [Windows.Media.MediaPlaybackAutoRepeatMode]::Track } else { [Windows.Media.MediaPlaybackAutoRepeatMode]::None }
+                                    $null = Await-WinRT ($s.TryChangeAutoRepeatModeAsync($mode)) ([bool])
+                                }
+                            } catch {}
                         }
+                        Start-Sleep -Milliseconds 180
                     }
-                    Start-Sleep -Milliseconds 120
+                    Attach-SmtcSessionEvents
                     Emit-SmtcState
                 }
                 'toggleWifi' {

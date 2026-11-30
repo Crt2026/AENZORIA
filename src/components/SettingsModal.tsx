@@ -35,6 +35,7 @@ import {
   getSpotifyProfile,
   getSpotifyRedirectUri,
   isSpotifyConnected,
+  isValidSpotifyClientId,
   openSpotifyApp,
   SpotifyProfile,
   subscribeSpotifyAuth,
@@ -70,6 +71,7 @@ interface SettingsModalProps {
   googleTokenActive: boolean;
   smtcSpotifyActive?: boolean;
   spotifyDeviceName?: string | null;
+  initialSpotifyNotice?: string | null;
   onGoogleLogin: () => void;
   onGoogleLogout: () => void;
   onSpotifyConnected?: () => void;
@@ -227,6 +229,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   googleTokenActive,
   smtcSpotifyActive = false,
   spotifyDeviceName = null,
+  initialSpotifyNotice = null,
   onGoogleLogin,
   onGoogleLogout,
   onSpotifyConnected,
@@ -241,6 +244,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [section, setSection] = useState<SettingsSectionKey>(initialSection);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [previewPoseId, setPreviewPoseId] = useState<string | null>(null);
+  const [previewTalking, setPreviewTalking] = useState(false);
   const [removeBgOnUpload, setRemoveBgOnUpload] = useState(true);
   const [uploadingMascot, setUploadingMascot] = useState(false);
   const [uploadError, setUploadError] = useState('');
@@ -254,7 +258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [spotifyPremiumRequired, setSpotifyPremiumRequired] = useState(false);
   const [spotifyBusy, setSpotifyBusy] = useState(false);
   const [spotifySyncMsg, setSpotifySyncMsg] = useState('');
-  const [spotifyError, setSpotifyError] = useState('');
+  const [spotifyError, setSpotifyError] = useState(initialSpotifyNotice || '');
   const [copiedUri, setCopiedUri] = useState('');
   const [pcDisplays, setPcDisplays] = useState<DisplayInfo[]>([]);
   const [syncingDisplay, setSyncingDisplay] = useState(false);
@@ -488,17 +492,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
       style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       onClick={onClose}
     >
       <div
-        className="aenzoria-interactive w-full max-w-[880px] h-[600px] max-h-[90vh] rounded-2xl bg-[#111218] border border-white/12 shadow-2xl flex overflow-hidden"
+        className="aenzoria-interactive w-full max-w-[880px] h-[600px] max-h-[90vh] rounded-2xl bg-[#0e0e14]/98 border border-white/16 shadow-2xl flex overflow-hidden"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left Sidebar: 15 Sections with colored rounded-square white SVG icons */}
-        <aside className="w-[232px] bg-[#0c0d12] border-r border-white/8 p-3 flex flex-col justify-between shrink-0">
+        <aside className="w-[232px] bg-[#090a0f] border-r border-white/12 p-3 flex flex-col justify-between shrink-0">
           <div className="flex items-center gap-2.5 px-2 py-2 mb-2">
             <img
               src="assets/aenzoria_icono.png"
@@ -1111,10 +1115,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex items-center gap-4">
                     <div className="w-24 h-24 rounded-2xl bg-[#07070c]/90 border border-white/10 flex items-center justify-center shrink-0 shadow-inner overflow-visible">
                       <AenzoriaMascot
-                        size={82}
+                        size={84}
                         pose={livePreviewPose}
                         customPoses={config.mascot_custom_poses}
                         animate={config.mascot_breathing}
+                        talking={previewTalking}
+                        musicPlaying={livePreviewPose === 'music'}
                         eyesFollow={config.eyes_follow}
                         accent={config.accent}
                         onPet={() => {
@@ -1137,12 +1143,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {livePoseMeta.label}
                       </h3>
                       <p className="text-xs text-zinc-400">
-                        Haz clic en cualquier tarjeta para probarla en vivo en el Notch.
+                        Haz clic en cualquier pose o acaricia la mascota para ver las reacciones.
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTalking((v) => !v)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                        previewTalking
+                          ? 'bg-[#38bdf8]/25 text-[#67e8f9] border border-[#38bdf8]/50'
+                          : 'bg-white/8 hover:bg-white/14 text-zinc-200 border border-white/10'
+                      }`}
+                    >
+                      {previewTalking ? 'Hablando' : 'Probar voz'}
+                    </button>
                     {previewPoseId && previewPoseId !== config.mascot_fixed_pose && (
                       <button
                         type="button"
@@ -1156,7 +1173,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => setPreviewPoseId(null)}
+                      onClick={() => {
+                        setPreviewPoseId(null);
+                        setPreviewTalking(false);
+                      }}
                       className="px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-medium text-zinc-200 cursor-pointer"
                     >
                       Estado real
@@ -1236,7 +1256,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <Upload className="w-3.5 h-3.5" />
                         {uploadingMascot
-                          ? 'Procesando...'
+                          ? 'Procesando'
                           : 'Subir imagen / GIF personalizado'}
                       </button>
                       <input
@@ -1659,7 +1679,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
 
                       {spotifyError && (
-                        <div className="text-xs text-red-400">
+                        <div className="rounded-lg bg-amber-500/15 border border-amber-400/35 px-3 py-2 text-xs text-amber-200 leading-relaxed">
                           {spotifyError}
                         </div>
                       )}
@@ -1667,7 +1687,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <button
                           type="button"
                           onClick={() => openSpotifyApp('spotify:')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs text-zinc-300 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/16 text-xs text-zinc-100 cursor-pointer"
                         >
                           <ExternalLink className="w-3 h-3" />
                           Abrir Spotify PC
@@ -1677,18 +1697,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           disabled={spotifyBusy}
                           onClick={async () => {
                             setSpotifyError('');
+                            const rawId = (config.spotify_client_id || '').trim();
+                            if (rawId && !isValidSpotifyClientId(rawId)) {
+                              setSpotifyError(
+                                'El Client ID ingresado no es válido. Copia el Client ID de tu app en Spotify Developer Dashboard.'
+                              );
+                              return;
+                            }
                             setSpotifyBusy(true);
                             try {
-                              const profile = await connectSpotify(
-                                config.spotify_client_id
-                              );
+                              const profile = await connectSpotify(rawId || undefined);
                               setSpotifyUser(profile);
                               onSpotifyConnected?.();
                             } catch (err) {
                               setSpotifyError(
                                 err instanceof Error
                                   ? err.message
-                                  : 'No se pudo conectar Spotify'
+                                  : 'Debes ingresar tu Client ID de Spotify Developer antes de conectar.'
                               );
                             } finally {
                               setSpotifyBusy(false);
@@ -1697,7 +1722,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="px-3.5 py-2 rounded-xl bg-[#1db954] hover:bg-[#1ed760] text-black text-xs font-bold cursor-pointer disabled:opacity-50"
                         >
                           {spotifyBusy
-                            ? 'Conectando...'
+                            ? 'Conectando'
                             : 'Conectar Spotify'}
                         </button>
                       </div>
@@ -1890,7 +1915,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           ? 'Gemini IA activo (Streaming rápido)'
                           : aiConfigured === false
                           ? 'Gestionado en Settings > Secrets'
-                          : 'Verificando…'}
+                          : 'Verificando'}
                       </span>
                     </div>
                   </Row>
@@ -2296,8 +2321,8 @@ const Card: React.FC<{ title: string; children: React.ReactNode }> = ({
   title,
   children,
 }) => (
-  <div className="rounded-2xl bg-[#161720] border border-white/8 p-4 space-y-3">
-    <div className="text-xs font-semibold text-zinc-300">{title}</div>
+  <div className="rounded-2xl bg-[#151621] border border-white/12 p-4 space-y-3 shadow-sm">
+    <div className="text-xs font-semibold text-zinc-200">{title}</div>
     <div className="space-y-3">{children}</div>
   </div>
 );

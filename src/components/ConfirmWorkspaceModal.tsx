@@ -25,11 +25,11 @@ export const ConfirmWorkspaceModal: React.FC<ConfirmWorkspaceModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
       onClick={onCancel}
     >
       <div
-        className="aenzoria-interactive w-full max-w-md rounded-2xl bg-[#13141c] border border-white/12 p-5 shadow-2xl space-y-4"
+        className="aenzoria-interactive w-full max-w-md rounded-2xl bg-[#0e0e14]/98 border border-white/16 p-5 shadow-2xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -74,7 +74,7 @@ export const ConfirmWorkspaceModal: React.FC<ConfirmWorkspaceModalProps> = ({
             disabled={busy}
             className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#7c5cff] hover:bg-[#6d4de8] text-white cursor-pointer disabled:opacity-60"
           >
-            {busy ? 'Procesando...' : action.confirmLabel}
+            {busy ? 'Procesando' : action.confirmLabel}
           </button>
         </div>
       </div>

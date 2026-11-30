@@ -111,23 +111,41 @@ export const WidgetsPage: React.FC<WidgetsPageProps> = ({
         level: number;
         charging: boolean;
         addEventListener: (ev: string, fn: () => void) => void;
+        removeEventListener: (ev: string, fn: () => void) => void;
       }>;
     };
-    if (nav.getBattery) {
-      nav
-        .getBattery()
-        .then((b) => {
-          const update = () =>
-            setBattery({
-              level: Math.round(b.level * 100),
-              charging: b.charging,
-            });
-          update();
-          b.addEventListener('levelchange', update);
-          b.addEventListener('chargingchange', update);
-        })
-        .catch(() => {});
-    }
+    if (!nav.getBattery) return;
+    let disposed = false;
+    let batRef: {
+      level: number;
+      charging: boolean;
+      addEventListener: (ev: string, fn: () => void) => void;
+      removeEventListener: (ev: string, fn: () => void) => void;
+    } | null = null;
+    const update = () => {
+      if (disposed || !batRef) return;
+      setBattery({
+        level: Math.round(batRef.level * 100),
+        charging: batRef.charging,
+      });
+    };
+    nav
+      .getBattery()
+      .then((b) => {
+        if (disposed) return;
+        batRef = b;
+        update();
+        b.addEventListener('levelchange', update);
+        b.addEventListener('chargingchange', update);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (batRef) {
+        batRef.removeEventListener('levelchange', update);
+        batRef.removeEventListener('chargingchange', update);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -157,9 +175,10 @@ export const WidgetsPage: React.FC<WidgetsPageProps> = ({
     WORLD_CITIES.find((c) => c.id === config.world_city_2)?.label || 'City 2';
 
   const daysLeft = (() => {
+    if (!config.countdown_date) return 0;
     const target = new Date(`${config.countdown_date}T00:00:00`);
     const diff = target.getTime() - now.getTime();
-    return Math.max(0, Math.ceil(diff / 86400000));
+    return Number.isFinite(diff) ? Math.max(0, Math.ceil(diff / 86400000)) : 0;
   })();
 
   const activeCards: React.ReactNode[] = [];
@@ -331,8 +350,8 @@ export const WidgetsPage: React.FC<WidgetsPageProps> = ({
         <p className="text-lg font-display font-bold text-white tabular-nums">
           {weather ? `${weather.temp}°C` : '—'}
         </p>
-        <p className="text-[11px] text-zinc-400 font-mono-tabular">
-          {weather ? `Viento ${weather.wind} km/h` : 'Cargando clima...'}
+        <p className="text-[11px] text-zinc-300 font-mono-tabular">
+          {weather ? `Viento ${weather.wind} km/h` : 'Sin datos de clima'}
         </p>
       </div>
     );
@@ -386,7 +405,7 @@ export const WidgetsPage: React.FC<WidgetsPageProps> = ({
       {/* Windows Hardware Control Center: Volume, Brightness, Wi-Fi & Bluetooth */}
       <div className="grid grid-cols-2 gap-2 shrink-0">
         {/* Master Audio & Brightness */}
-        <div className="rounded-xl bg-[#15161f] border border-white/8 p-2 space-y-1.5">
+        <div className="rounded-xl bg-[#151621] border border-white/12 p-2 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -437,7 +456,7 @@ export const WidgetsPage: React.FC<WidgetsPageProps> = ({
         </div>
 
         {/* Wi-Fi / WLAN & Bluetooth Quick Controls */}
-        <div className="rounded-xl bg-[#15161f] border border-white/8 p-2 space-y-1.5">
+        <div className="rounded-xl bg-[#151621] border border-white/12 p-2 space-y-1.5">
           {/* Wi-Fi row */}
           <div className="flex items-center justify-between gap-2">
             <button

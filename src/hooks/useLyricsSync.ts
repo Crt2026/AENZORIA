@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { TrackItem } from '../types/aenzoria';
 import { getLrcAt, LrcLine, parseLrc } from '../utils/storage';
 
@@ -19,152 +19,302 @@ interface CachedLyrics {
   status: string;
 }
 
+interface LrclibResult {
+  syncedLyrics?: string;
+  plainLyrics?: string;
+  offline?: boolean;
+}
+
 const lyricsCache = new Map<string, CachedLyrics>();
+
+const PLACEHOLDER_ARTISTS = new Set([
+  'archivo local',
+  'spotify desktop',
+  'spotify desktop pc',
+  'windows media',
+  'desconocido',
+  'unknown',
+  'unknown artist',
+  'spotify',
+]);
+
+function resolveArtistAndTitle(track: TrackItem | null): {
+  artist: string;
+  title: string;
+} {
+  if (!track || !track.title) return { artist: '', title: '' };
+  const rawTitle = track.title.replace(/\.[^.]+$/, '').trim();
+  const rawArtist = (track.artist || '').trim();
+  const isPlaceholder = PLACEHOLDER_ARTISTS.has(rawArtist.toLowerCase());
+
+  if (!isPlaceholder && rawArtist) {
+    return { artist: rawArtist, title: rawTitle };
+  }
+
+  const parts = rawTitle.split(' - ');
+  if (parts.length > 1) {
+    return {
+      artist: parts[0].trim(),
+      title: parts.slice(1).join(' - ').trim(),
+    };
+  }
+
+  return { artist: '', title: rawTitle };
+}
 
 async function queryLrclibDirect(
   artist: string,
   title: string,
-  dur?: number
-): Promise<{ syncedLyrics?: string; plainLyrics?: string }> {
-  const params = new URLSearchParams({ artist_name: artist, track_name: title });
-  if (dur && dur > 0) params.set('duration', String(Math.round(dur)));
+  dur?: number,
+  signal?: AbortSignal
+): Promise<LrclibResult> {
+  let networkFailed = false;
+
+  if (artist) {
+    const params = new URLSearchParams({
+      artist_name: artist,
+      track_name: title,
+    });
+    if (dur && dur > 0) params.set('duration', String(Math.round(dur)));
+
+    try {
+      const r1 = await fetch(`https://lrclib.net/api/get?${params.toString()}`, {
+        signal,
+      });
+      if (r1.ok) {
+        const d1 = (await r1.json()) as LrclibResult;
+        if (d1?.syncedLyrics || d1?.plainLyrics) return d1;
+      } else if (r1.status >= 500) {
+        networkFailed = true;
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      networkFailed = true;
+    }
+  }
 
   try {
-    const r1 = await fetch(`https://lrclib.net/api/get?${params.toString()}`);
-    if (r1.ok) {
-      const d1 = (await r1.json()) as {
-        syncedLyrics?: string;
-        plainLyrics?: string;
-      };
-      if (d1?.syncedLyrics || d1?.plainLyrics) return d1;
+    const q = `${artist} ${title}`.trim();
+    const r2 = await fetch(
+      `https://lrclib.net/api/search?${new URLSearchParams({ q }).toString()}`,
+      { signal }
+    );
+    if (r2.ok) {
+      const arr = (await r2.json()) as LrclibResult[];
+      if (Array.isArray(arr)) {
+        const hit =
+          arr.find((it) => it.syncedLyrics) ||
+          arr.find((it) => it.plainLyrics);
+        if (hit) return hit;
+      }
+      return {};
     }
-  } catch {
-    // try search fallback
+    if (r2.status >= 500) {
+      networkFailed = true;
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    networkFailed = true;
   }
 
-  const q = `${artist} ${title}`.trim();
-  const r2 = await fetch(
-    `https://lrclib.net/api/search?${new URLSearchParams({ q }).toString()}`
-  );
-  if (r2.ok) {
-    const arr = (await r2.json()) as Array<{
-      syncedLyrics?: string;
-      plainLyrics?: string;
-    }>;
-    if (Array.isArray(arr)) {
-      const hit = arr.find((it) => it.syncedLyrics) || arr.find((it) => it.plainLyrics);
-      if (hit) return hit;
-    }
-  }
-  return {};
+  return networkFailed ? { offline: true } : {};
 }
 
 export function useLyricsSync(
   track: TrackItem | null,
   positionSec: number,
   lyricsOn: boolean,
-  lyricsOffset: number
+  lyricsOffset: number,
+  playing = true
 ): LyricsSyncData {
   const [lrcLines, setLrcLines] = useState<LrcLine[]>([]);
   const [plainLyrics, setPlainLyrics] = useState('');
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState('');
 
-  const fetchLyrics = async (artist: string, title: string, dur?: number) => {
-    const key = `${artist.toLowerCase()}::${title.toLowerCase()}`;
-    const hit = lyricsCache.get(key);
-    if (hit) {
-      setLrcLines(hit.lrcLines);
-      setPlainLyrics(hit.plainLyrics);
-      setStatus(hit.status);
-      return;
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const durationRef = useRef<number | undefined>(track?.durationSec);
+  durationRef.current = track?.durationSec;
+
+  const cancelPending = useCallback(() => {
+    reqSeqRef.current += 1;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
     }
+  }, []);
 
-    if (!title.trim()) return;
-    setLoading(true);
-    setStatus('');
-    try {
-      let data: { syncedLyrics?: string; plainLyrics?: string } | null = null;
-      const isFileProtocol =
-        typeof window !== 'undefined' && window.location.protocol === 'file:';
+  const fetchLyrics = useCallback(
+    async (artist: string, title: string, dur?: number) => {
+      cancelPending();
 
-      if (!isFileProtocol) {
-        try {
-          const qs = new URLSearchParams({ artist, title });
-          if (dur && dur > 0) qs.set('duration', String(Math.round(dur)));
-          const res = await fetch(`/api/lyrics?${qs.toString()}`);
-          if (res.ok) {
-            data = (await res.json()) as {
-              syncedLyrics?: string;
-              plainLyrics?: string;
-            };
+      const cleanTitle = title.trim();
+      const cleanArtist = artist.trim();
+      if (!cleanTitle) {
+        setLrcLines([]);
+        setPlainLyrics('');
+        setLoading(false);
+        setStatus('Reproduce música para ver la letra');
+        return;
+      }
+
+      const key = `${cleanArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
+      const hit = lyricsCache.get(key);
+      if (hit) {
+        setLrcLines(hit.lrcLines);
+        setPlainLyrics(hit.plainLyrics);
+        setStatus(hit.status);
+        setLoading(false);
+        return;
+      }
+
+      // Reset immediately before starting the network request so stale lyrics never linger
+      setLrcLines([]);
+      setPlainLyrics('');
+      setStatus('');
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setLoading(false);
+        setStatus('Sin letra disponible');
+        return;
+      }
+
+      const reqId = reqSeqRef.current;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), 7500);
+
+      setLoading(true);
+
+      try {
+        let data: LrclibResult | null = null;
+        const isFileProtocol =
+          typeof window !== 'undefined' && window.location.protocol === 'file:';
+
+        if (!isFileProtocol) {
+          try {
+            const qs = new URLSearchParams({
+              artist: cleanArtist,
+              title: cleanTitle,
+            });
+            if (dur && dur > 0) qs.set('duration', String(Math.round(dur)));
+            const res = await fetch(`/api/lyrics?${qs.toString()}`, {
+              signal: controller.signal,
+            });
+            if (res.ok) {
+              const parsed = (await res.json()) as LrclibResult;
+              if (!parsed?.offline) {
+                data = parsed;
+              }
+            }
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+            data = null;
           }
-        } catch {
-          data = null;
+        }
+
+        if (!data) {
+          data = await queryLrclibDirect(
+            cleanArtist,
+            cleanTitle,
+            dur,
+            controller.signal
+          );
+        }
+
+        if (reqSeqRef.current !== reqId) return;
+
+        let entry: CachedLyrics;
+        if (data?.syncedLyrics) {
+          const parsed = parseLrc(data.syncedLyrics);
+          entry = {
+            lrcLines: parsed,
+            plainLyrics: '',
+            status: parsed.length ? '' : 'Sin letra disponible',
+          };
+        } else if (data?.plainLyrics) {
+          entry = { lrcLines: [], plainLyrics: data.plainLyrics, status: '' };
+        } else {
+          entry = {
+            lrcLines: [],
+            plainLyrics: '',
+            status: 'Sin letra disponible',
+          };
+        }
+
+        if (!data?.offline) {
+          if (lyricsCache.size >= 25) {
+            const oldest = lyricsCache.keys().next().value;
+            if (oldest) lyricsCache.delete(oldest);
+          }
+          lyricsCache.set(key, entry);
+        }
+
+        setLrcLines(entry.lrcLines);
+        setPlainLyrics(entry.plainLyrics);
+        setStatus(entry.status);
+      } catch {
+        if (reqSeqRef.current !== reqId) return;
+        setLrcLines([]);
+        setPlainLyrics('');
+        setStatus('Sin letra disponible');
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        if (reqSeqRef.current === reqId) {
+          setLoading(false);
         }
       }
+    },
+    [cancelPending]
+  );
 
-      if (!data) {
-        data = await queryLrclibDirect(artist, title, dur);
-      }
-
-      let entry: CachedLyrics;
-      if (data?.syncedLyrics) {
-        const parsed = parseLrc(data.syncedLyrics);
-        entry = {
-          lrcLines: parsed,
-          plainLyrics: '',
-          status: parsed.length ? '' : 'Lyrics not available',
-        };
-      } else if (data?.plainLyrics) {
-        entry = { lrcLines: [], plainLyrics: data.plainLyrics, status: '' };
-      } else {
-        entry = {
-          lrcLines: [],
-          plainLyrics: '',
-          status: 'Lyrics not available',
-        };
-      }
-      if (lyricsCache.size >= 15) {
-        const oldest = lyricsCache.keys().next().value;
-        if (oldest) lyricsCache.delete(oldest);
-      }
-      lyricsCache.set(key, entry);
-      setLrcLines(entry.lrcLines);
-      setPlainLyrics(entry.plainLyrics);
-      setStatus(entry.status);
-    } catch {
-      setLrcLines([]);
-      setPlainLyrics('');
-      setStatus('Lyrics not available');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { artist: resolvedArtist, title: resolvedTitle } =
+    resolveArtistAndTitle(track);
 
   useEffect(() => {
-    if (!lyricsOn) return;
-    if (!track) {
+    if (!lyricsOn) {
+      cancelPending();
+      setLoading(false);
       setLrcLines([]);
       setPlainLyrics('');
-      setStatus('Lyrics not available');
+      setStatus('');
       return;
     }
 
-    const cleanTitle = track.title.replace(/\.[^.]+$/, '').trim();
-    const parts = cleanTitle.split(' - ');
-    const artist =
-      track.artist && track.artist !== 'Archivo local'
-        ? track.artist
-        : parts.length > 1
-        ? parts[0].trim()
-        : '';
-    const title =
-      parts.length > 1 ? parts.slice(1).join(' - ').trim() : cleanTitle;
-    fetchLyrics(artist, title, track.durationSec);
-  }, [track?.id, track?.title, track?.artist, track?.durationSec, lyricsOn]);
+    if (!resolvedTitle) {
+      cancelPending();
+      setLoading(false);
+      setLrcLines([]);
+      setPlainLyrics('');
+      setStatus('Reproduce música para ver la letra');
+      return;
+    }
 
-  const effSec = positionSec + lyricsOffset;
+    fetchLyrics(resolvedArtist, resolvedTitle, durationRef.current);
+
+    return () => {
+      cancelPending();
+    };
+  }, [resolvedArtist, resolvedTitle, lyricsOn, fetchLyrics, cancelPending]);
+
+  if (lrcLines.length === 0 || (!playing && positionSec <= 0)) {
+    return {
+      lrcLines,
+      plainLyrics,
+      loading,
+      status,
+      activeIndex: -1,
+      currentLine: '',
+      nextLine: '',
+      refetch: fetchLyrics,
+    };
+  }
+
+  const effSec = Math.max(0, positionSec + (playing ? lyricsOffset : 0));
   const active = getLrcAt(lrcLines, effSec);
 
   return {
@@ -178,3 +328,4 @@ export function useLyricsSync(
     refetch: fetchLyrics,
   };
 }
+
