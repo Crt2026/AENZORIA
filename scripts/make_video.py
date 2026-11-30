@@ -27,23 +27,25 @@ ICONO = ROOT / "public" / "assets" / "aenzoria_icono.png"
 
 W, H = 1280, 720
 FPS = 30
-SCENE_SEC = 3.0
 TRANSITION = 0.5
-N_SCENES = 8
-TOTAL_SEC = N_SCENES * SCENE_SEC - (N_SCENES - 1) * TRANSITION  # 20.5 s
+DURATIONS = [3.0, 2.5, 2.5, 3.2, 3.0, 3.0, 2.5, 3.5, 2.5]
+N_SCENES = len(DURATIONS)
+TOTAL_SEC = sum(DURATIONS) - (N_SCENES - 1) * TRANSITION  # ~21.7 s
+STARTS = [sum(DURATIONS[:i]) - i * TRANSITION for i in range(N_SCENES)]
 
 FONT_REG = "C:/Windows/Fonts/arial.ttf"
 FONT_BOLD = "C:/Windows/Fonts/arialbd.ttf"
 
 NARRATION = [
-    "AENZORIA. Tu asistente flotante para Windows.",
-    "Una píldora compacta con reloj, batería y progreso.",
-    "Pasa el mouse y se expande en una tarjeta de cristal.",
-    "Música real con Spotify, letras sincronizadas y controles.",
-    "Tareas, Pomodoro y agua, todo en un solo lugar.",
-    "Pregunta lo que quieras: Gemini y comandos de Windows.",
-    "Un gatito robot que reacciona a todo lo que haces.",
-    "Descarga AENZORIA. Gratis y de código abierto.",
+    "AENZORIA. Tu escritorio, con vida propia.",
+    "Una píldora negra con reloj y anillo de progreso.",
+    "Un toque y se abre en cristal y neón.",
+    "Tu música real, con letras que siguen cada palabra.",
+    "Tareas, Pomodoro y agua sin salir de la muesca.",
+    "Pregunta a Gemini o controla Windows con tu voz.",
+    "Once poses de un gatito que te acompaña.",
+    "Gratis, de código abierto y hecho para ti.",
+    "AENZORIA. Descárgala ahora.",
 ]
 
 
@@ -265,6 +267,21 @@ def scene_cta():
     return img
 
 
+def scene_logo():
+    """Cierre con revelado de logo y anillos de neón."""
+    img = gradient_bg()
+    d = ImageDraw.Draw(img)
+    cx, cy = W // 2, H // 2 - 30
+    for r, a in [(150, 90), (210, 60), (270, 35)]:
+        d.ellipse((cx-r, cy-r, cx+r, cy+r), outline=(124, 92, 255, a), width=2)
+        d.ellipse((cx-r+3, cy-r+3, cx+r-3, cy+r-3), outline=(56, 189, 248, a//2), width=1)
+    paste_logo(img, 250, (cx-125, cy-135))
+    d = ImageDraw.Draw(img)
+    center_text(d, cy+140, "AENZORIA", font(58, True), (255, 255, 255, 255))
+    center_text(d, cy+214, "Tu asistente flotante para Windows", font(19), (201, 184, 255, 255))
+    return img
+
+
 def make_narration(tmp: Path) -> Path | None:
     """Genera narration.wav con las 8 frases ubicadas en sus tiempos (SAPI COM)."""
     try:
@@ -304,7 +321,7 @@ def make_narration(tmp: Path) -> Path | None:
         if rsr != sr:
             new_len = int(len(samples) * sr / rsr)
             samples = [samples[min(int(j*rsr/sr), len(samples)-1)] for j in range(new_len)]
-        start = int(idx * (SCENE_SEC - TRANSITION) * sr)
+        start = int(STARTS[idx] * sr)
         for j, s in enumerate(samples):
             pos = start + j
             if pos >= total:
@@ -350,7 +367,7 @@ def make_music(tmp: Path) -> Path:
 
 def main():
     scenes = [scene_title(), scene_compact(), scene_expand(), scene_music(),
-              scene_productivity(), scene_chat(), scene_mascots(), scene_cta()]
+              scene_productivity(), scene_chat(), scene_mascots(), scene_cta(), scene_logo()]
     tmp = Path(tempfile.mkdtemp(prefix="aenzoria_video_"))
     try:
         frames = []
@@ -364,8 +381,8 @@ def main():
 
         OUT.parent.mkdir(parents=True, exist_ok=True)
         cmd = ["ffmpeg", "-y"]
-        for p in frames:
-            cmd += ["-loop", "1", "-framerate", str(FPS), "-t", str(SCENE_SEC), "-i", str(p)]
+        for p, dur in zip(frames, DURATIONS):
+            cmd += ["-loop", "1", "-framerate", str(FPS), "-t", str(dur), "-i", str(p)]
         cmd += ["-i", str(music)]
         if narration:
             cmd += ["-i", str(narration)]
@@ -376,13 +393,13 @@ def main():
             filters.append(
                 f"[{i}:v]scale=1536:864,zoompan=z='min(max({z},1),1.12)':"
                 f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},"
-                f"trim=duration={SCENE_SEC},setpts=PTS-STARTPTS[s{i}]"
+                f"trim=duration={DURATIONS[i]},setpts=PTS-STARTPTS[s{i}]"
             )
-        transitions = ["fade", "slideleft", "fade", "wipeleft", "fade", "circleopen", "fade"]
+        transitions = ["fade", "slideleft", "fade", "wipeleft", "fade", "circleopen", "fade", "fade"]
         prev = "s0"
         for i in range(1, len(frames)):
             out = f"x{i}"
-            offset = round(i * (SCENE_SEC - TRANSITION), 3)
+            offset = round(STARTS[i], 3)
             filters.append(
                 f"[{prev}][s{i}]xfade=transition={transitions[i-1]}:"
                 f"duration={TRANSITION}:offset={offset}[{out}]"
