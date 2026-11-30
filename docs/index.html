@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="es" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AENZORIA 1.5.2 - Asistente IA flotante para Windows</title>
+    <meta
+      name="description"
+      content="AENZORIA 1.5.2 - Asistente flotante estilo Dynamic Island para Windows 10/11: mascota robot-gato, música SMTC/Spotify con letras sincronizadas, Pomodoro, agua, tareas, Shelf, Google y Gemini."
+    />
+    <meta property="og:title" content="AENZORIA 1.5.2" />
+    <meta
+      property="og:description"
+      content="Asistente de IA flotante estilo notch para Windows con música, letras, productividad y Gemini."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="icon" type="image/png" href="assets/aenzoria_icono.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background-color: #07070b;
+        background-image:
+          radial-gradient(ellipse 70% 45% at 50% 0%, rgba(124, 92, 255, 0.18), transparent 70%),
+          radial-gradient(ellipse 45% 35% at 78% 12%, rgba(56, 189, 248, 0.12), transparent 70%);
+        color: #f4f4f8;
+        font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 40px 20px;
+      }
+      .shell {
+        width: 100%;
+        max-width: 760px;
+        border-radius: 28px;
+        background: rgba(15, 16, 24, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        box-shadow: 0 32px 90px rgba(0, 0, 0, 0.72);
+        backdrop-filter: blur(20px);
+        padding: 38px;
+      }
+      .header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+      .brand { display: flex; align-items: center; gap: 14px; }
+      .brand img { width: 56px; height: 56px; object-fit: contain; filter: drop-shadow(0 6px 16px rgba(56,189,248,.4)); }
+      .brand h1 { margin: 0; font-family: 'Plus Jakarta Sans', sans-serif; font-size: 26px; font-weight: 800; letter-spacing: -.02em; }
+      .brand p { margin: 3px 0 0; font-size: 13px; color: #a1a1aa; }
+      .badge { font-size: 12px; font-weight: 600; color: #7dd3fc; border: 1px solid rgba(56,189,248,.32); background: rgba(56,189,248,.1); border-radius: 10px; padding: 7px 13px; white-space: nowrap; }
+      .desc { margin: 0 0 24px; font-size: 14px; line-height: 1.65; color: #b4b4c0; }
+      .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+      .btn-primary, .btn-secondary {
+        display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+        padding: 14px 22px; border-radius: 14px; text-decoration: none;
+        font-family: 'Plus Jakarta Sans', sans-serif; font-size: 14px; font-weight: 700;
+        transition: transform 140ms ease, filter 140ms ease;
+      }
+      .btn-primary { border: 0; color: #fff; background: linear-gradient(135deg, #38bdf8 0%, #7c5cff 100%); box-shadow: 0 12px 32px rgba(124,92,255,.35); }
+      .btn-secondary { color: #fff; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); }
+      .btn-primary:hover, .btn-secondary:hover { filter: brightness(1.1); transform: translateY(-1px); }
+      .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px,1fr)); gap: 12px; margin-top: 26px; }
+      .feature { background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07); border-radius: 16px; padding: 15px 16px; }
+      .feature b { display: block; font-size: 13px; color: #e4e4e7; margin-bottom: 5px; }
+      .feature span { font-size: 12px; color: #8b8f98; line-height: 1.5; }
+      .note { margin-top: 22px; padding: 13px 16px; border-radius: 14px; background: rgba(245,166,35,.09); border: 1px solid rgba(245,166,35,.28); color: #fde68a; font-size: 12.5px; line-height: 1.5; }
+      .footer { margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.07); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #71717a; }
+      .footer a { color: #a1a1aa; text-decoration: none; }
+      .footer a:hover { color: #fff; }
+      code { font-family: 'JetBrains Mono', monospace; color: #7dd3fc; }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="header">
+        <div class="brand">
+          <img src="assets/aenzoria_icono.png" alt="AENZORIA" />
+          <div>
+            <h1>AENZORIA 1.5.2</h1>
+            <p>Asistente flotante estilo Dynamic Island para Windows</p>
+          </div>
+        </div>
+        <div class="badge">Windows 10/11 · 64-bit</div>
+      </div>
+
+      <p class="desc">
+        AENZORIA es un asistente de escritorio con identidad propia: un gatito robot neón que vive en la muesca superior de tu pantalla. Reproduce tu música real con carátula y letras sincronizadas, controla Pomodoro, hidratación, tareas, archivos y responde con Gemini. Todo en una píldora compacta que se expande al hover o clic.
+      </p>
+
+      <div class="actions">
+        <a class="btn-primary" href="https://github.com/Crt2026/AENZORIA/archive/refs/heads/master.zip" download>
+          Descargar proyecto (.zip)
+        </a>
+        <a class="btn-secondary" href="https://github.com/Crt2026/AENZORIA" target="_blank" rel="noreferrer">
+          Ver código en GitHub
+        </a>
+      </div>
+
+      <div class="features">
+        <div class="feature"><b>Notch interactivo</b><span>Píldora negra con reloj, anillo de progreso y panel expandible con glassmorphism.</span></div>
+        <div class="feature"><b>Música real</b><span>Sesión multimedia de Windows (SMTC), Spotify Web API y letras LRCLIB.</span></div>
+        <div class="feature"><b>Productividad</b><span>To-Do, Pomodoro, contador de agua, Shelf de archivos y widgets del sistema.</span></div>
+        <div class="feature"><b>Ask AENZORIA</b><span>Chat con Gemini, comandos de Windows, Google Calendar/Gmail y control por voz.</span></div>
+      </div>
+
+      <div class="note">
+        Para generar el instalador <code>AENZORIASetup.exe</code> en tu PC: descarga el ZIP, descomprímelo y ejecuta <code>COMPILAR_AENZORIA.bat</code>. Para iniciarlo sin compilar, abre <code>ABRIR_AENZORIA.bat</code>. Necesitas Node.js 20+.
+      </div>
+
+      <footer class="footer">
+        <span>AENZORIA 1.5.2 · Crt2026</span>
+        <div style="display:flex;gap:16px;">
+          <a href="https://github.com/Crt2026/AENZORIA" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://github.com/Crt2026/AENZORIA/releases" target="_blank" rel="noreferrer">Releases</a>
+        </div>
+      </footer>
+    </main>
+  </body>
+</html>
