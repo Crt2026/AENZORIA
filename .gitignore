@@ -1,9 +1,11 @@
 node_modules/
-build/
 dist/
+dist-electron/
 release/
-coverage/
-.DS_Store
+build/
+.env
+.env.local
+.env.*.local
 *.log
-.env*
-!.env.example
+.DS_Store
+Thumbs.db

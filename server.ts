@@ -1,13 +1,22 @@
 import 'dotenv/config';
 import express from 'express';
-import { execFile } from 'node:child_process';
+import { Archiver, ArchiverError, ZipArchive } from 'archiver';
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
+import http from 'node:http';
 import fs from 'fs/promises';
 import os from 'node:os';
 import path from 'path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'url';
-import { GenerateContentResponse, GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  FunctionDeclaration,
+  GenerateContentResponse,
+  GoogleGenAI,
+  ThinkingLevel,
+  Type,
+} from '@google/genai';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 
 const CONFIG_PATH = path.resolve(process.cwd(), 'config.json');
 
@@ -16,6 +25,11 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
+const isCloudEnv =
+  process.env.DISABLE_HMR === 'true' ||
+  Boolean(process.env.K_SERVICE) ||
+  Boolean(process.env.CLOUD_RUN_JOB) ||
+  /\.run\.app/i.test(process.env.APP_URL || '');
 
 const TONES: Record<string, string> = {
   Amable: 'cálida y cercana',
@@ -25,14 +39,29 @@ const TONES: Record<string, string> = {
   Chilena: 'informal, con modismos chilenos suaves',
 };
 
-const GEMINI_FAST_MODELS: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+const DEFAULT_WEB_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const ALLOWED_WEB_GEMINI_MODELS = new Set([
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-3-flash-preview',
+]);
+
+function normalizeWebGeminiModel(rawModel: unknown): string {
+  const clean = typeof rawModel === 'string' ? rawModel.trim() : '';
+  if (!clean) return DEFAULT_WEB_GEMINI_MODEL;
+  return ALLOWED_WEB_GEMINI_MODELS.has(clean) ? clean : DEFAULT_WEB_GEMINI_MODEL;
+}
+
+const GEMINI_FAST_MODELS: Array<{ model: string; thinkingLevel?: ThinkingLevel }> = [
+  { model: 'gemini-2.5-flash-lite' },
+  { model: 'gemini-3-flash-preview', thinkingLevel: ThinkingLevel.LOW },
+  { model: 'gemini-2.5-pro' },
 ];
 
-const GEMINI_MULTIMODAL_MODELS: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
-  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+const GEMINI_MULTIMODAL_MODELS: Array<{ model: string; thinkingLevel?: ThinkingLevel }> = [
+  { model: 'gemini-2.5-flash-lite' },
+  { model: 'gemini-2.5-pro' },
+  { model: 'gemini-3-flash-preview', thinkingLevel: ThinkingLevel.LOW },
 ];
 
 function getAiClient(): GoogleGenAI | null {
@@ -107,13 +136,16 @@ async function generateWithRetry(
   let lastErr: unknown;
   for (const entry of chain) {
     try {
+      const cfg: Parameters<GoogleGenAI['models']['generateContent']>[0]['config'] = {
+        ...request.config,
+      };
+      if (entry.thinkingLevel && /^gemini-[34]/i.test(entry.model)) {
+        cfg.thinkingConfig = { thinkingLevel: entry.thinkingLevel };
+      }
       return await ai.models.generateContent({
         model: entry.model,
         contents: request.contents,
-        config: {
-          ...request.config,
-          thinkingConfig: { thinkingLevel: entry.thinkingLevel },
-        },
+        config: cfg,
       });
     } catch (err) {
       lastErr = err;
@@ -158,7 +190,7 @@ function buildChatRequest(body: GeminiChatPayload) {
       ? 'Responde en español de Chile'
       : 'Responde en español claro, natural y preciso';
   const ctxRule = contextNote ? ` Contexto actual del usuario: ${String(contextNote).trim()}.` : '';
-  const systemInstruction = `Eres ${name || 'AENZORIA'}, una asistente inteligente de escritorio estilo notch. ${langRule}, con personalidad ${toneDesc}. Da respuestas reales, útiles, estructuradas (usa listas o bloques de código con lenguaje cuando ayuden) y directas sobre cualquier tema (estudios, programación, productividad, redacción, análisis de imágenes o documentos).${ctxRule} ${extra || ''}`.trim();
+  const systemInstruction = `Eres ${name || 'AENZORIA'}, una asistente femenina inteligente, cálida y resolutiva estilo Dynamic Island. ${langRule}, con personalidad ${toneDesc}. Habla en español natural, cercano y directo, sin respuestas robóticas ni excusas innecesarias. Tienes herramientas para controlar música/Spotify, abrir URLs o búsquedas web, consultar estado del sistema, crear tareas en To-do, agendar eventos en Today, iniciar Pomodoro y abrir captura OCR. Cuando el usuario pida acciones en AENZORIA o web, ejecuta la herramienta de inmediato y confirma de forma breve, natural y amigable.${ctxRule} ${extra || ''}`.trim();
 
   type GeminiPart =
     | { text: string }
@@ -166,7 +198,7 @@ function buildChatRequest(body: GeminiChatPayload) {
   const contents: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> = [];
 
   if (Array.isArray(history)) {
-    for (const item of history.slice(-12)) {
+    for (const item of history.slice(-10)) {
       if (!item || typeof item.text !== 'string') continue;
       const cleanHist = item.text.trim();
       if (!cleanHist) continue;
@@ -226,6 +258,8 @@ async function startServer() {
     return raw;
   };
 
+  let runtimeWebGeminiModel = DEFAULT_WEB_GEMINI_MODEL;
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -233,8 +267,59 @@ async function startServer() {
       version: '1.5.2',
       repository: 'https://github.com/Crt2026/AENZORIA',
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      geminiModel: runtimeWebGeminiModel,
       spotifyConfigured: Boolean(getValidSpotifyClientId()),
     });
+  });
+
+  app.get('/api/ai/settings', (_req, res) => {
+    const key = (process.env.GEMINI_API_KEY || '').trim();
+    const masked = !key
+      ? ''
+      : key.length <= 8
+        ? '••••••••'
+        : `${key.slice(0, 4)}••••••••${key.slice(-4)}`;
+    res.json({
+      configured: Boolean(key),
+      maskedKey: masked,
+      model: runtimeWebGeminiModel,
+      source: key ? 'env' : 'none',
+    });
+  });
+
+  app.post('/api/ai/test-and-save', async (req, res) => {
+    const reqKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const reqModel = typeof req.body?.model === 'string' ? req.body.model.trim() : runtimeWebGeminiModel;
+    const chosenModel = normalizeWebGeminiModel(reqModel);
+    const keyToTest = reqKey || (process.env.GEMINI_API_KEY || '').trim();
+    if (!keyToTest) {
+      return res.status(400).json({ ok: false, connected: false, error: 'Ingresa una API Key de Gemini.' });
+    }
+    try {
+      const testAi = new GoogleGenAI({
+        apiKey: keyToTest,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      await testAi.models.generateContent({
+        model: chosenModel,
+        contents: 'Responde únicamente: OK',
+      });
+      if (reqKey) {
+        process.env.GEMINI_API_KEY = reqKey;
+      }
+      runtimeWebGeminiModel = chosenModel;
+      const masked =
+        keyToTest.length <= 8 ? '••••••••' : `${keyToTest.slice(0, 4)}••••••••${keyToTest.slice(-4)}`;
+      return res.json({
+        ok: true,
+        connected: true,
+        model: chosenModel,
+        maskedKey: masked,
+      });
+    } catch (err) {
+      const { message, statusCode } = formatFriendlyGeminiError(err);
+      return res.status(statusCode || 400).json({ ok: false, connected: false, error: message });
+    }
   });
 
   app.get('/api/spotify/config', (_req, res) => {
@@ -310,6 +395,255 @@ async function startServer() {
     }
   });
 
+  const webAssistantTools: FunctionDeclaration[] = [
+    {
+      name: 'media_control',
+      description: 'Controla reproducción multimedia, volumen, Spotify o reproducción de canciones en YouTube.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            enum: ['playPause', 'play', 'pause', 'next', 'prev', 'setVolume', 'volumeUp', 'volumeDown', 'mute', 'unmute', 'searchPlaySpotify', 'playYouTube'],
+          },
+          query: { type: Type.STRING },
+          value: { type: Type.NUMBER },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'open_url',
+      description: 'Abre páginas web, búsquedas en Google o búsquedas en YouTube.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          targetType: { type: Type.STRING, enum: ['url', 'web_search', 'youtube_search'] },
+          query: { type: Type.STRING },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'manage_todo_and_calendar',
+      description: 'Gestiona tareas, eventos, temporizador Pomodoro y navegación de AENZORIA.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            enum: ['addTask', 'toggleTask', 'addEvent', 'startPomodoro', 'navigateNotch'],
+          },
+          title: { type: Type.STRING },
+          dueOrTime: { type: Type.STRING },
+          minutes: { type: Type.NUMBER },
+          page: { type: Type.STRING },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'system_setting',
+      description: 'Consulta telemetría del sistema o abre el escáner de pantalla.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            enum: ['getSystemInfo', 'openOcr'],
+          },
+        },
+        required: ['action'],
+      },
+    },
+  ];
+
+  async function runWebAssistantAgent(
+    ai: GoogleGenAI,
+    body: GeminiChatPayload & { systemVolume?: number },
+    onChunk?: (chunk: string) => void
+  ) {
+    const built = buildChatRequest(body ?? {});
+    if (built.empty) {
+      return { empty: true as const, reply: '', uiActions: [] as Array<Record<string, unknown>> };
+    }
+    const hasAttachment = Boolean(body?.attachment?.imageData || body?.attachment?.text);
+    const chain = hasAttachment ? GEMINI_MULTIMODAL_MODELS : GEMINI_FAST_MODELS;
+    const uiActions: Array<Record<string, unknown>> = [];
+
+    const runWebTool = (name: string, args: Record<string, unknown>) => {
+      if (name === 'media_control') {
+        const act = String(args.action || '');
+        if (act === 'searchPlaySpotify') {
+          uiActions.push({ type: 'spotify_search_play', query: String(args.query || '') });
+          return { ok: true, action: 'spotify_search_play', query: args.query || '' };
+        }
+        if (act === 'playYouTube') {
+          const q = String(args.query || '').trim();
+          const ytUrl = q
+            ? `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`
+            : 'https://www.youtube.com/';
+          uiActions.push({ type: 'open_url', url: ytUrl });
+          return { ok: true, action: 'playYouTube', openedUrl: ytUrl };
+        }
+        if (['playPause', 'play', 'pause', 'next', 'prev'].includes(act)) {
+          uiActions.push({ type: 'smtc_control', command: act });
+          return { ok: true, action: act };
+        }
+        return { ok: false, error: 'El control maestro de audio requiere la app de escritorio Windows.' };
+      }
+      if (name === 'open_url' || name === 'open_path_or_url') {
+        const q = String(args.query || '').trim();
+        const t = String(args.targetType || 'url');
+        const rawUrl =
+          t === 'youtube_search'
+            ? `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`
+            : t === 'web_search' || !/^https?:\/\//i.test(q)
+              ? /\s/.test(q) || t === 'web_search'
+                ? `https://www.google.com/search?q=${encodeURIComponent(q)}`
+                : `https://${q}`
+              : q;
+        uiActions.push({ type: 'open_url', url: rawUrl });
+        return { ok: true, openedUrl: rawUrl };
+      }
+      if (name === 'manage_todo_and_calendar' || name === 'system_setting' || name === 'system_and_notch_control') {
+        const act = String(args.action || '');
+        if (act === 'getSystemInfo') {
+          const totalGb = Math.round((os.totalmem() / 1073741824) * 10) / 10;
+          const freeGb = Math.round((os.freemem() / 1073741824) * 10) / 10;
+          return {
+            ok: true,
+            stats: {
+              cpus: os.cpus()?.length || 0,
+              ramUsedGb: Math.round((totalGb - freeGb) * 10) / 10,
+              ramTotalGb: totalGb,
+            },
+          };
+        }
+        if (act === 'addTask') {
+          uiActions.push({
+            type: 'add_task',
+            title: String(args.title || ''),
+            dueOrTime: String(args.dueOrTime || ''),
+          });
+          return { ok: true, addedTask: args.title };
+        }
+        if (act === 'toggleTask') {
+          uiActions.push({
+            type: 'toggle_task',
+            title: String(args.title || ''),
+          });
+          return { ok: true, toggledTask: args.title };
+        }
+        if (act === 'addEvent') {
+          uiActions.push({
+            type: 'add_event',
+            title: String(args.title || ''),
+            dueOrTime: String(args.dueOrTime || ''),
+          });
+          return { ok: true, addedEvent: args.title };
+        }
+        if (act === 'startPomodoro') {
+          uiActions.push({ type: 'start_pomodoro', minutes: args.minutes });
+          return { ok: true, startedPomodoro: true };
+        }
+        if (act === 'openOcr') {
+          uiActions.push({ type: 'open_ocr' });
+          return { ok: true, openedOcr: true };
+        }
+        if (act === 'navigateNotch') {
+          uiActions.push({ type: 'go_page', page: String(args.page || 'chat') });
+          return { ok: true, navigatedTo: args.page };
+        }
+      }
+      return { ok: false, error: 'Herramienta disponible solo en la app de escritorio Windows.' };
+    };
+
+    let lastErr: unknown;
+    for (const entry of chain) {
+      try {
+        const conversation: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> =
+          built.contents.map((c) => ({ role: c.role, parts: [...c.parts] }));
+        let finalReply = '';
+        for (let round = 0; round < 4; round += 1) {
+          const genCfg: Parameters<GoogleGenAI['models']['generateContent']>[0]['config'] = {
+            systemInstruction: built.systemInstruction,
+            tools: [{ functionDeclarations: webAssistantTools }],
+          };
+          if (entry.thinkingLevel && /^gemini-[34]/i.test(entry.model)) {
+            genCfg.thinkingConfig = { thinkingLevel: entry.thinkingLevel };
+          }
+          const streamResp = await ai.models.generateContentStream({
+            model: entry.model,
+            contents: conversation as Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'],
+            config: genCfg,
+          });
+
+          let turnText = '';
+          const turnCalls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }> = [];
+          const modelParts: Array<Record<string, unknown>> = [];
+
+          for await (const chunk of streamResp) {
+            const cParts = chunk?.candidates?.[0]?.content?.parts;
+            if (Array.isArray(cParts) && cParts.length > 0) {
+              for (const p of cParts) {
+                if (p.functionCall) {
+                  modelParts.push(p as unknown as Record<string, unknown>);
+                }
+              }
+            }
+            if (Array.isArray(chunk.functionCalls) && chunk.functionCalls.length > 0) {
+              for (const fc of chunk.functionCalls) {
+                turnCalls.push({
+                  id: fc.id,
+                  name: fc.name,
+                  args: (fc.args || {}) as Record<string, unknown>,
+                });
+              }
+            }
+            const delta = typeof chunk.text === 'string' ? chunk.text : '';
+            if (delta) {
+              turnText += delta;
+              if (turnCalls.length === 0 && onChunk) {
+                onChunk(delta);
+              }
+            }
+          }
+
+          if (turnCalls.length > 0) {
+            conversation.push({
+              role: 'model',
+              parts:
+                modelParts.length > 0
+                  ? modelParts
+                  : turnCalls.map((fc) => ({ functionCall: fc })),
+            });
+            const responseParts = turnCalls.map((fc) => ({
+              functionResponse: {
+                id: fc.id,
+                name: fc.name,
+                response: runWebTool(fc.name || '', (fc.args || {}) as Record<string, unknown>),
+              },
+            }));
+            conversation.push({ role: 'user', parts: responseParts });
+            continue;
+          }
+          finalReply = turnText.trim();
+          break;
+        }
+        const safeReply = finalReply || 'Listo.';
+        if (!finalReply && onChunk) {
+          onChunk(safeReply);
+        }
+        return { empty: false as const, reply: safeReply, uiActions };
+      } catch (err) {
+        lastErr = err;
+        if (!isTransientGeminiError(err)) throw err;
+      }
+    }
+    throw lastErr;
+  }
+
   app.post('/api/chat', async (req, res) => {
     const ai = getAiClient();
     if (!ai) {
@@ -320,22 +654,11 @@ async function startServer() {
     }
 
     try {
-      const built = buildChatRequest(req.body ?? {});
-      if (built.empty) {
+      const result = await runWebAssistantAgent(ai, req.body ?? {});
+      if (result.empty) {
         return res.status(400).json({ error: 'El mensaje está vacío.' });
       }
-
-      const hasAttachment = Boolean(req.body?.attachment?.imageData || req.body?.attachment?.text);
-      const response = await generateWithRetry(ai, {
-        contents: built.contents,
-        hasAttachment,
-        config: {
-          systemInstruction: built.systemInstruction,
-        },
-      });
-
-      const reply = response.text?.trim() || 'No recibí texto de respuesta.';
-      return res.json({ reply });
+      return res.json({ reply: result.reply, uiActions: result.uiActions });
     } catch (err: unknown) {
       const { statusCode, message } = formatFriendlyGeminiError(err);
       console.error(`[AENZORIA /api/chat] (${statusCode})`, message);
@@ -376,44 +699,10 @@ async function startServer() {
     };
 
     try {
-      let emitted = false;
-      let lastErr: unknown;
-      const hasAttachment = Boolean(req.body?.attachment?.imageData || req.body?.attachment?.text);
-      const chain = hasAttachment ? GEMINI_MULTIMODAL_MODELS : GEMINI_FAST_MODELS;
-
-      for (const entry of chain) {
-        if (clientClosed) break;
-        try {
-          const stream = await ai.models.generateContentStream({
-            model: entry.model,
-            contents: built.contents,
-            config: {
-              systemInstruction: built.systemInstruction,
-              thinkingConfig: { thinkingLevel: entry.thinkingLevel },
-            },
-          });
-          for await (const chunk of stream) {
-            if (clientClosed) break;
-            const text = chunk.text || '';
-            if (text) {
-              emitted = true;
-              sendEvent({ chunk: text });
-            }
-          }
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (clientClosed || emitted || !isTransientGeminiError(err)) {
-            throw err;
-          }
-        }
-      }
-
-      if (lastErr && !emitted && !clientClosed) {
-        throw lastErr;
-      }
-      sendEvent({ done: true });
+      const result = await runWebAssistantAgent(ai, req.body ?? {}, (chunk) => {
+        if (!clientClosed) sendEvent({ chunk });
+      });
+      sendEvent({ done: true, uiActions: result.uiActions });
       if (!res.writableEnded) return res.end();
       return;
     } catch (err: unknown) {
@@ -422,6 +711,104 @@ async function startServer() {
       sendEvent({ error: message });
       if (!res.writableEnded) return res.end();
       return;
+    }
+  });
+
+  app.post('/api/tts', async (req, res) => {
+    let text = String(req.body?.text ?? '');
+    text = text
+      .replace(/```[\s\S]*?```/g, ', te dejé el código listo en el chat. ')
+      .replace(/```[\s\S]*$/g, ', te dejé el código listo en el chat. ')
+      .replace(/(?:^|\n)\s*\|[^\n]+\|\s*(?:\n\s*\|[^\n]+\|\s*)+/g, ', te dejé la tabla lista en el chat. ')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/^#{1,6}\s+(.+)$/gm, '$1. ')
+      .replace(/^\s*(?:[-*•]|\d+\.)\s+/gm, ', ')
+      .replace(/[*_~>|`#]/g, '')
+      .replace(/\s*[;:]\s*/g, ', ')
+      .replace(/\s*[—–]\s*/g, ', ')
+      .replace(/\n+/g, '. ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1600);
+    if (!text) {
+      return res.status(400).json({ error: 'Texto vacío.' });
+    }
+    const allowedVoices = new Set([
+      'es-CL-CatalinaNeural',
+      'es-MX-DaliaNeural',
+      'es-ES-ElviraNeural',
+    ]);
+    const voice = allowedVoices.has(String(req.body?.voice ?? ''))
+      ? String(req.body.voice)
+      : 'es-CL-CatalinaNeural';
+    const rawRate = String(req.body?.rate ?? '+2%');
+    const rate = /^[+-]\d{1,2}%$/.test(rawRate) ? rawRate : '+2%';
+
+    let tts: MsEdgeTTS | null = null;
+    try {
+      tts = new MsEdgeTTS({ connectionTimeoutMs: 6000, synthesisTimeoutMs: 12000 });
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const { audioStream } = tts.toStream(text, { rate });
+      const chunks: Buffer[] = [];
+      for await (const c of audioStream) {
+        chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      }
+      const buf = Buffer.concat(chunks);
+      if (!buf.length) {
+        return res.status(502).json({ error: 'Audio vacío de Edge TTS.' });
+      }
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error en Edge TTS.';
+      return res.status(502).json({ error: msg });
+    } finally {
+      try {
+        tts?.close?.();
+      } catch {
+        // ignore close error
+      }
+    }
+  });
+
+  app.post('/api/transcribe', async (req, res) => {
+    const ai = getAiClient();
+    if (!ai) {
+      return res.status(503).json({ error: 'GEMINI_API_KEY no configurada.' });
+    }
+    try {
+      const audioBase64 = String(req.body?.audioBase64 ?? '').trim();
+      const mimeType = String(req.body?.mimeType ?? 'audio/webm').split(';')[0].trim();
+      if (!audioBase64) {
+        return res.status(400).json({ error: 'Audio vacío.' });
+      }
+      const response = await ai.models.generateContent({
+        model: runtimeWebGeminiModel || DEFAULT_WEB_GEMINI_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: 'Transcribe exactamente lo que dice el usuario en español. Devuelve solo la transcripción literal sin comillas ni explicaciones.',
+              },
+              {
+                inlineData: {
+                  mimeType: mimeType || 'audio/webm',
+                  data: audioBase64,
+                },
+              },
+            ],
+          },
+        ],
+      });
+      return res.json({ text: String(response.text || '').trim() });
+    } catch (err: unknown) {
+      const { statusCode, message } = formatFriendlyGeminiError(err);
+      return res.status(statusCode).json({ error: message });
     }
   });
 
@@ -500,6 +887,76 @@ async function startServer() {
         .status(503)
         .json({ syncedLyrics: '', plainLyrics: '', offline: true });
     }
+  });
+
+  app.get('/api/artwork', async (req, res) => {
+    const cleanTitle = String(req.query.title ?? '')
+      .replace(/\(feat\.[^)]+\)/gi, '')
+      .replace(/\[[^\]]+\]/g, '')
+      .trim()
+      .slice(0, 160);
+    const cleanArtist = String(req.query.artist ?? '')
+      .split(',')[0]
+      .replace(/\(.*?\)/g, '')
+      .trim()
+      .slice(0, 120);
+
+    if (!cleanTitle) {
+      return res.status(400).json({ artworkUrl: null });
+    }
+
+    const term = [cleanTitle, cleanArtist].filter(Boolean).join(' ');
+    try {
+      const r1 = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&limit=1`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (r1.ok) {
+        const d1 = (await r1.json()) as {
+          results?: Array<{ artworkUrl100?: string; artworkUrl60?: string }>;
+        };
+        const hit = d1?.results?.[0];
+        const rawArt = String(hit?.artworkUrl100 || hit?.artworkUrl60 || '');
+        if (rawArt) {
+          return res.json({
+            artworkUrl: rawArt.replace(/\/\d+x\d+bb\./, '/600x600bb.'),
+          });
+        }
+      }
+    } catch {
+      // fall through to Deezer
+    }
+
+    try {
+      const dzQuery = cleanArtist
+        ? `artist:"${cleanArtist}" track:"${cleanTitle}"`
+        : term;
+      const r2 = await fetch(
+        `https://api.deezer.com/search?q=${encodeURIComponent(dzQuery)}&limit=1`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (r2.ok) {
+        const d2 = (await r2.json()) as {
+          data?: Array<{
+            album?: { cover_xl?: string; cover_big?: string; cover_medium?: string };
+          }>;
+        };
+        const hit = d2?.data?.[0];
+        const dzUrl = String(
+          hit?.album?.cover_xl ||
+            hit?.album?.cover_big ||
+            hit?.album?.cover_medium ||
+            ''
+        );
+        if (dzUrl.startsWith('https://')) {
+          return res.json({ artworkUrl: dzUrl });
+        }
+      }
+    } catch {
+      // ignore offline
+    }
+
+    return res.json({ artworkUrl: null });
   });
 
   app.get('/api/weather', async (req, res) => {
@@ -612,7 +1069,9 @@ async function startServer() {
 
   app.get('/api/release', async (_req, res) => {
     const releaseDir = path.resolve(process.cwd(), 'release');
-    const installerPath = path.join(releaseDir, 'AENZORIASetup.exe');
+    const primaryInstaller = path.join(releaseDir, 'AENZORIA-Setup-1.5.2.exe');
+    const legacyInstaller = path.join(releaseDir, 'AENZORIASetup.exe');
+    const installerPath = fsSync.existsSync(primaryInstaller) ? primaryInstaller : legacyInstaller;
     const zipPath = path.join(releaseDir, 'AENZORIA-1.5.2-win.zip');
     const metaPath = path.join(releaseDir, 'release-info.json');
     const shaTxtPath = path.join(releaseDir, 'SHA256.txt');
@@ -681,7 +1140,7 @@ async function startServer() {
     return res.json({
       app: 'AENZORIA',
       version: '1.5.2',
-      installerName: 'AENZORIASetup.exe',
+      installerName: 'AENZORIA-Setup-1.5.2.exe',
       zipName: 'AENZORIA-1.5.2-win.zip',
       downloadUrl: '/download/AENZORIA-1.5.2-win.zip',
       available: zipExists,
@@ -707,41 +1166,162 @@ async function startServer() {
     return res.download(zipPath, 'AENZORIA-1.5.2-win.zip');
   });
 
-  app.get('/download/AENZORIA-1.5.2-proyecto.zip', (_req, res) => {
-    const tmpZip = path.join(
-      os.tmpdir(),
-      `aenzoria-1.5.2-src-${Date.now()}.zip`
-    );
-    const rootDir = process.cwd();
-    const pyScript = [
-      'import os, sys, zipfile',
-      'root = os.path.abspath(sys.argv[1])',
-      'out_zip = sys.argv[2]',
-      "skip_dirs = {'node_modules', 'dist', 'release', '.git', '.aistudio', 'coverage'}",
-      "skip_files = {'config.json'}",
-      "with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:",
-      '    for cur, dirs, files in os.walk(root):',
-      '        dirs[:] = [d for d in dirs if d not in skip_dirs]',
-      '        for fn in files:',
-      "            if fn in skip_files or (fn.startswith('.env') and fn != '.env.example') or fn.endswith('.log'):",
-      '                continue',
-      '            full = os.path.join(cur, fn)',
-      "            rel = os.path.join('AENZORIA', os.path.relpath(full, root))",
-      '            zf.write(full, rel)',
-    ].join('\n');
+  const ZIP_CACHE_TTL_MS = 60_000;
+  let zipCache: { buffer: Buffer; builtAt: number } | null = null;
+  let zipBuildInFlight: Promise<Buffer> | null = null;
 
-    execFile('python3', ['-c', pyScript, rootDir, tmpZip], (err) => {
-      if (err || !fsSync.existsSync(tmpZip)) {
-        console.error('[AENZORIA source zip]', err);
-        return res
-          .status(500)
-          .json({ error: 'No se pudo empaquetar el proyecto .zip.' });
+  async function addDirectoryToArchive(
+    archive: Archiver,
+    absDir: string,
+    zipPrefix: string,
+    excludedDirs: Set<string>,
+    excludedRelPaths: Set<string>,
+    baseDir: string
+  ): Promise<void> {
+    const entries = await fs.readdir(absDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(absDir, entry.name);
+      const relFromRoot = path.relative(baseDir, fullPath).replace(/\\/g, '/');
+      if (excludedDirs.has(entry.name) || excludedRelPaths.has(relFromRoot)) {
+        continue;
       }
-      return res.download(tmpZip, 'AENZORIA-1.5.2-proyecto.zip', () => {
-        fs.unlink(tmpZip).catch(() => {});
+      if (entry.isDirectory()) {
+        await addDirectoryToArchive(
+          archive,
+          fullPath,
+          `${zipPrefix}/${entry.name}`,
+          excludedDirs,
+          excludedRelPaths,
+          baseDir
+        );
+      } else if (entry.isFile()) {
+        if (
+          entry.name === 'config.json' ||
+          (entry.name.startsWith('.env') && entry.name !== '.env.example') ||
+          entry.name.endsWith('.log')
+        ) {
+          continue;
+        }
+        archive.file(fullPath, { name: `${zipPrefix}/${entry.name}` });
+      }
+    }
+  }
+
+  async function buildProjectZipBuffer(): Promise<Buffer> {
+    const rootDir = process.cwd();
+    const archive = new ZipArchive({ zlib: { level: 6 } });
+    const pass = new PassThrough();
+    const chunks: Buffer[] = [];
+
+    const bufferPromise = new Promise<Buffer>((resolve, reject) => {
+      pass.on('data', (chunk: Buffer) => chunks.push(chunk));
+      pass.on('end', () => resolve(Buffer.concat(chunks)));
+      pass.on('error', reject);
+      archive.on('error', reject);
+      archive.on('warning', (err: ArchiverError) => {
+        if (err.code !== 'ENOENT') {
+          reject(err);
+        }
       });
     });
-  });
+
+    archive.pipe(pass);
+
+    const rootFiles = [
+      'package.json',
+      'tsconfig.json',
+      'vite.config.ts',
+      'index.html',
+      'server.ts',
+      'metadata.json',
+      'firebase-applet-config.json',
+      '.env.example',
+      'INSTALAR_AENZORIA.bat',
+      'ABRIR_AENZORIA.bat',
+      'COMPILAR_AENZORIA.bat',
+      'DESINSTALAR_AENZORIA.bat',
+    ];
+
+    for (const fileName of rootFiles) {
+      const absPath = path.join(rootDir, fileName);
+      if (fsSync.existsSync(absPath) && fsSync.statSync(absPath).isFile()) {
+        archive.file(absPath, { name: `AENZORIA/${fileName}` });
+      }
+    }
+
+    const excludedDirs = new Set([
+      'node_modules',
+      '.git',
+      'dist',
+      'release',
+      '.aistudio',
+      'coverage',
+    ]);
+    // Exclude raw offline sprite sheets / screen captures so the project archive stays compact and fast
+    const excludedRelPaths = new Set(['public/assets/aistudio']);
+
+    const dirsToPackage = ['electron', 'src', 'public', 'scripts', 'web'];
+    for (const dirName of dirsToPackage) {
+      const absDir = path.join(rootDir, dirName);
+      if (fsSync.existsSync(absDir) && fsSync.statSync(absDir).isDirectory()) {
+        await addDirectoryToArchive(
+          archive,
+          absDir,
+          `AENZORIA/${dirName}`,
+          excludedDirs,
+          excludedRelPaths,
+          rootDir
+        );
+      }
+    }
+
+    await archive.finalize();
+    return bufferPromise;
+  }
+
+  async function getProjectZipBuffer(): Promise<Buffer> {
+    if (zipCache && Date.now() - zipCache.builtAt < ZIP_CACHE_TTL_MS) {
+      return zipCache.buffer;
+    }
+    if (!zipBuildInFlight) {
+      zipBuildInFlight = buildProjectZipBuffer()
+        .then((buffer) => {
+          zipCache = { buffer, builtAt: Date.now() };
+          return buffer;
+        })
+        .finally(() => {
+          zipBuildInFlight = null;
+        });
+    }
+    return zipBuildInFlight;
+  }
+
+  const handleDynamicZipDownload = async (
+    _req: express.Request,
+    res: express.Response
+  ) => {
+    try {
+      const zipBuffer = await getProjectZipBuffer();
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="AENZORIA-1.5.2-win.zip"'
+      );
+      res.setHeader('Content-Length', String(zipBuffer.length));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(zipBuffer);
+    } catch (err) {
+      console.error('[AENZORIA /api/download-zip]', err);
+      if (!res.headersSent) {
+        return res
+          .status(500)
+          .json({ error: 'No se pudo generar el archivo AENZORIA-1.5.2-win.zip.' });
+      }
+    }
+  };
+
+  app.get('/api/download-zip', handleDynamicZipDownload);
+  app.get('/download/AENZORIA-1.5.2-proyecto.zip', handleDynamicZipDownload);
 
   app.get('/download', (_req, res) => {
     const webLanding = path.resolve(__dirname, 'web', 'index.html');
@@ -751,10 +1331,17 @@ async function startServer() {
     return res.redirect('/');
   });
 
+  const httpServer = http.createServer(app);
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: isCloudEnv ? false : { server: httpServer },
+        ws: isCloudEnv ? (false as const) : undefined,
+        watch: isCloudEnv ? null : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -766,7 +1353,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`AENZORIA Web listening on http://0.0.0.0:${PORT}`);
   });
 }

@@ -4,12 +4,21 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  Copy,
+  CheckCircle2,
+  ChevronDown,
+  Clipboard,
+  Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FolderOpen,
   GripVertical,
+  KeyRound,
   Laptop,
   Lock,
   RefreshCw,
+  Search,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -18,33 +27,38 @@ import { User } from 'firebase/auth';
 import {
   AenzoriaConfig,
   BUILTIN_MASCOT_POSES,
+  CornerRoundness,
   CustomMascotPose,
+  MASCOT_POSE_CATEGORIES,
   MascotMode,
+  MascotPoseCategory,
   NotchScale,
   PAGES_META,
   PageId,
   RingMode,
+  SurfaceTheme,
   TONES_INFO,
   ToneKey,
+  VisibilityMode,
   WORLD_CITIES,
 } from '../types/aenzoria';
 import { processCustomMascotFile } from '../utils/imageBgRemove';
+import { openSpotifyApp, SpotifyProfile } from '../services/spotify';
 import {
-  connectSpotify,
-  disconnectSpotify,
-  getSpotifyProfile,
-  getSpotifyRedirectUri,
-  isSpotifyConnected,
-  isValidSpotifyClientId,
-  openSpotifyApp,
-  SpotifyProfile,
-  subscribeSpotifyAuth,
-  transferSpotifyPlayback,
-} from '../services/spotify';
-import { DisplayInfo } from '../types/electron';
+  ELECTRON_GOOGLE_REDIRECT_URI,
+  getStoredGoogleClientId,
+  setStoredGoogleClientId,
+} from '../services/googleWorkspace';
+import { DisplayInfo, UpdaterStateSnapshot } from '../types/electron';
+import {
+  NEURAL_VOICE_OPTIONS,
+  NeuralVoiceId,
+  speakNaturalVoice,
+  stopActiveSpeech,
+} from '../utils/tts';
 import { AenzoriaMascot, resolveMascotPose } from './AenzoriaMascot';
 import { GoogleSignInButton } from './GoogleSignInButton';
-import { PageIconSvg, SectionIconSvg } from './SectionIcons';
+import { APP_ICON_THEMES, AppIconSquircle } from './AppIcons';
 
 export type SettingsSectionKey =
   | 'general'
@@ -61,6 +75,7 @@ export type SettingsSectionKey =
   | 'water'
   | 'shelf'
   | 'hud'
+  | 'updates'
   | 'about';
 
 interface SettingsModalProps {
@@ -69,21 +84,29 @@ interface SettingsModalProps {
   activeMascotPose?: string;
   googleUser: User | null;
   googleTokenActive: boolean;
+  googleAuthError?: string | null;
   smtcSpotifyActive?: boolean;
   spotifyDeviceName?: string | null;
   initialSpotifyNotice?: string | null;
   onGoogleLogin: () => void;
   onGoogleLogout: () => void;
-  onSpotifyConnected?: () => void;
+  onSpotifyConnected?: (profile?: SpotifyProfile | null) => void;
   onSyncSpotifyDevice?: (
     target: 'notch' | 'desktop'
   ) => Promise<{ ok: boolean; deviceName?: string; message: string }>;
   onUpdate: (next: AenzoriaConfig) => void;
   onClose: () => void;
   onResetWater: () => void;
-  onTestHud: (text: string, value?: number, color?: string) => void;
+  onTestHud: (
+    text: string,
+    value?: number,
+    color?: string,
+    kind?: 'volume' | 'mute' | 'brightness' | 'battery' | 'wifi' | 'bluetooth' | 'info',
+    extra?: { charging?: boolean; secondaryColor?: string; glowColor?: string }
+  ) => void;
   onOpenOcrModal: () => void;
   onPreviewMascotPose?: (poseId: string) => void;
+  ambientPrimaryColor?: string;
 }
 
 const SECTIONS: Array<{
@@ -192,6 +215,13 @@ const SECTIONS: Array<{
     glow: 'rgba(20,184,166,0.45)',
   },
   {
+    id: 'updates',
+    label: 'Actualizaciones',
+    color: '#10b981',
+    gradient: 'linear-gradient(135deg, #34d399 0%, #059669 100%)',
+    glow: 'rgba(16,185,129,0.45)',
+  },
+  {
     id: 'about',
     label: 'About',
     color: '#64748b',
@@ -200,25 +230,14 @@ const SECTIONS: Array<{
   },
 ];
 
-const PAGE_LIST_GRADIENTS: Record<PageId, string> = {
-  music: 'linear-gradient(135deg, #fb7185 0%, #e11d48 100%)',
-  pomo: 'linear-gradient(135deg, #818cf8 0%, #4f46e5 100%)',
-  water: 'linear-gradient(135deg, #38bdf8 0%, #0369a1 100%)',
-  shelf: 'linear-gradient(135deg, #fbbf24 0%, #d97706 100%)',
-  tasks: 'linear-gradient(135deg, #34d399 0%, #059669 100%)',
-  rest: 'linear-gradient(135deg, #a5b4fc 0%, #4338ca 100%)',
-  today: 'linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)',
-  status: 'linear-gradient(135deg, #4ade80 0%, #16a34a 100%)',
-  chat: 'linear-gradient(135deg, #c084fc 0%, #6d28d9 100%)',
-};
 
-const ACCENT_PRESETS = [
-  '#7c5cff',
-  '#ff4d6d',
-  '#2f9bff',
-  '#2fb457',
-  '#f5a623',
-  '#ec4899',
+const ACCENT_PRESETS: Array<{ color: string; label: string }> = [
+  { color: '#7c5cff', label: 'Morado Neón' },
+  { color: '#06b6d4', label: 'Cian Mascota' },
+  { color: '#3b82f6', label: 'Azul Apple' },
+  { color: '#1db954', label: 'Verde Spotify' },
+  { color: '#ec4899', label: 'Rosa / Magenta' },
+  { color: '#f4f4f8', label: 'Blanco Puro' },
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -227,6 +246,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   activeMascotPose = 'idle',
   googleUser,
   googleTokenActive,
+  googleAuthError = null,
   smtcSpotifyActive = false,
   spotifyDeviceName = null,
   initialSpotifyNotice = null,
@@ -240,67 +260,214 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTestHud,
   onOpenOcrModal,
   onPreviewMascotPose,
+  ambientPrimaryColor = '#ff4d6d',
 }) => {
   const [section, setSection] = useState<SettingsSectionKey>(initialSection);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [previewPoseId, setPreviewPoseId] = useState<string | null>(null);
   const [previewTalking, setPreviewTalking] = useState(false);
+  const [poseGalleryFilter, setPoseGalleryFilter] = useState<'all' | MascotPoseCategory>('all');
+  const [poseSearchQuery, setPoseSearchQuery] = useState('');
   const [removeBgOnUpload, setRemoveBgOnUpload] = useState(true);
   const [uploadingMascot, setUploadingMascot] = useState(false);
   const [uploadError, setUploadError] = useState('');
-  const [spotifyUser, setSpotifyUser] = useState<SpotifyProfile | null>(() =>
-    isSpotifyConnected() ? getSpotifyProfile() : null
-  );
-  const [spotifyConnectedState, setSpotifyConnectedState] = useState<boolean>(
-    () => isSpotifyConnected()
-  );
-  const [spotifySdkReady, setSpotifySdkReady] = useState(false);
-  const [spotifyPremiumRequired, setSpotifyPremiumRequired] = useState(false);
-  const [spotifyBusy, setSpotifyBusy] = useState(false);
+  const [spotifySyncing, setSpotifySyncing] = useState(false);
   const [spotifySyncMsg, setSpotifySyncMsg] = useState('');
-  const [spotifyError, setSpotifyError] = useState(initialSpotifyNotice || '');
-  const [copiedUri, setCopiedUri] = useState('');
   const [pcDisplays, setPcDisplays] = useState<DisplayInfo[]>([]);
   const [syncingDisplay, setSyncingDisplay] = useState(false);
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
+  const [geminiKeyInput, setGeminiKeyInput] = useState(() => {
+    try {
+      return window.localStorage.getItem('aenzoria_gemini_api_key') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [aiMaskedKey, setAiMaskedKey] = useState('');
+  const [aiModel, setAiModel] = useState(() => {
+    try {
+      const saved = (window.localStorage.getItem('aenzoria_gemini_model') || '').trim();
+      const allowed = new Set([
+        'gemini-2.5-flash-lite',
+        'gemini-3-flash-preview',
+        'gemini-2.5-pro',
+      ]);
+      return allowed.has(saved) ? saved : 'gemini-2.5-flash-lite';
+    } catch {
+      return 'gemini-2.5-flash-lite';
+    }
+  });
+  const [aiSource, setAiSource] = useState<'userData' | 'env' | 'none'>('none');
+  const [aiEncryptionAvailable, setAiEncryptionAvailable] = useState(false);
+  const [testingAiKey, setTestingAiKey] = useState(false);
+  const [aiTestMsg, setAiTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [googleOAuthConfigOpen, setGoogleOAuthConfigOpen] = useState(false);
+  const [googleClientIdInput, setGoogleClientIdInput] = useState(() =>
+    getStoredGoogleClientId()
+  );
+  const [googleCopiedUri, setGoogleCopiedUri] = useState(false);
+  const [googleClientSavedMsg, setGoogleClientSavedMsg] = useState<string | null>(
+    null
+  );
+  const [updaterState, setUpdaterState] = useState<UpdaterStateSnapshot>({
+    status: 'idle',
+    currentVersion: '1.5.2',
+    availableVersion: null,
+    progress: 0,
+  });
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const mascotUploadRef = useRef<HTMLInputElement>(null);
+  const geminiSaveDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
-    return subscribeSpotifyAuth((snap) => {
-      setSpotifyConnectedState(snap.connected);
-      setSpotifyUser(snap.profile);
-      setSpotifySdkReady(snap.sdkReady);
-      setSpotifyPremiumRequired(snap.premiumRequired);
-    });
-  }, []);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (geminiSaveDebounceRef.current) {
+        window.clearTimeout(geminiSaveDebounceRef.current);
+      }
+    };
+  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
+    const maskLocal = (val: string) =>
+      !val ? '' : val.length <= 8 ? '••••••••' : `${val.slice(0, 4)}••••••••${val.slice(-4)}`;
+
     const checkAi = async () => {
+      let lsKey = '';
+      let lsModel = '';
       try {
-        const isFileProtocol =
-          typeof window !== 'undefined' && window.location.protocol === 'file:';
-        if (isFileProtocol && window.aenzoriaElectron?.getAiStatus) {
-          const st = await window.aenzoriaElectron.getAiStatus();
-          if (!cancelled) setAiConfigured(Boolean(st?.configured));
+        lsKey = (window.localStorage.getItem('aenzoria_gemini_api_key') || '').trim();
+        lsModel = (window.localStorage.getItem('aenzoria_gemini_model') || '').trim();
+      } catch {
+        // ignore
+      }
+
+      const allowedModels = new Set([
+        'gemini-2.5-flash-lite',
+        'gemini-3-flash-preview',
+        'gemini-2.5-pro',
+      ]);
+      const normalizeModel = (m: string) => {
+        const c = (m || '').trim();
+        return allowedModels.has(c) ? c : 'gemini-2.5-flash-lite';
+      };
+
+      try {
+        if (window.aenzoriaElectron?.loadGeminiConfig) {
+          const st = await window.aenzoriaElectron.loadGeminiConfig();
+          if (!cancelled && st) {
+            const diskKey = (st.apiKey || '').trim();
+            const diskGoogleClientId = (st.googleClientId || '').trim();
+            const chosenModel = normalizeModel(st.model || lsModel || 'gemini-2.5-flash-lite');
+            if (diskGoogleClientId) {
+              setGoogleClientIdInput(diskGoogleClientId);
+              try {
+                window.localStorage.setItem('aenzoria_google_client_id', diskGoogleClientId);
+              } catch {
+                // ignore
+              }
+            }
+            if (diskKey) {
+              setGeminiKeyInput(diskKey);
+              setAiConfigured(true);
+              setAiMaskedKey(st.maskedKey || maskLocal(diskKey));
+              setAiSource(st.source || 'userData');
+              try {
+                window.localStorage.setItem('aenzoria_gemini_api_key', diskKey);
+                window.localStorage.setItem('aenzoria_gemini_model', chosenModel);
+              } catch {
+                // ignore
+              }
+            } else if (lsKey) {
+              setGeminiKeyInput(lsKey);
+              setAiConfigured(true);
+              setAiMaskedKey(maskLocal(lsKey));
+              setAiSource('userData');
+              window.aenzoriaElectron
+                .saveGeminiConfig?.({ apiKey: lsKey, model: chosenModel })
+                .catch(() => {});
+            } else {
+              setAiConfigured(Boolean(st.configured));
+              setAiMaskedKey(st.maskedKey || '');
+              setAiSource(st.source || 'none');
+            }
+            setAiModel(chosenModel);
+            setAiEncryptionAvailable(Boolean(st.encryptionAvailable));
+          }
           return;
         }
-        const res = await fetch('/api/health');
+        if (window.aenzoriaElectron?.getAiSettings) {
+          const st = await window.aenzoriaElectron.getAiSettings();
+          if (!cancelled && st) {
+            const key = (st.apiKey || lsKey || '').trim();
+            if (key) setGeminiKeyInput(key);
+            setAiConfigured(Boolean(st.configured || key));
+            setAiMaskedKey(st.maskedKey || maskLocal(key));
+            setAiModel(normalizeModel(st.model || lsModel || 'gemini-2.5-flash-lite'));
+            setAiSource(st.source || (key ? 'userData' : 'none'));
+            setAiEncryptionAvailable(Boolean(st.encryptionAvailable));
+          }
+          return;
+        }
+        const res = await fetch('/api/ai/settings');
         if (res.ok) {
-          const data = (await res.json()) as { geminiConfigured?: boolean };
-          if (!cancelled) setAiConfigured(Boolean(data?.geminiConfigured));
+          const data = (await res.json()) as {
+            configured?: boolean;
+            maskedKey?: string;
+            model?: string;
+            source?: 'userData' | 'env' | 'none';
+          };
+          if (!cancelled) {
+            if (lsKey) setGeminiKeyInput(lsKey);
+            setAiConfigured(Boolean(data?.configured || lsKey));
+            setAiMaskedKey(data?.maskedKey || maskLocal(lsKey));
+            setAiModel(normalizeModel(data?.model || lsModel || 'gemini-2.5-flash-lite'));
+            setAiSource(data?.source || (lsKey ? 'userData' : 'none'));
+          }
           return;
         }
       } catch {
         // ignore check failure
       }
-      if (!cancelled) setAiConfigured(false);
+      if (!cancelled) {
+        if (lsKey) {
+          setGeminiKeyInput(lsKey);
+          setAiConfigured(true);
+          setAiMaskedKey(maskLocal(lsKey));
+        } else {
+          setAiConfigured(false);
+        }
+      }
     };
     checkAi();
     return () => {
       cancelled = true;
     };
   }, [section]);
+
+  useEffect(() => {
+    const bridge = window.aenzoriaElectron;
+    if (!bridge?.getUpdaterState) return;
+    bridge
+      .getUpdaterState()
+      .then((snap) => {
+        if (snap) setUpdaterState(snap);
+      })
+      .catch(() => {});
+    const unsub = bridge.onUpdaterStatus?.((snap) => {
+      if (snap) setUpdaterState(snap);
+    });
+    return () => unsub?.();
+  }, []);
 
   useEffect(() => {
     const bridge = window.aenzoriaElectron;
@@ -317,10 +484,254 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => unsub?.();
   }, []);
 
-  const copyRedirectUri = (uri: string) => {
-    navigator.clipboard?.writeText(uri).catch(() => {});
-    setCopiedUri(uri);
-    window.setTimeout(() => setCopiedUri(''), 1800);
+  const persistGeminiConfig = async (
+    rawKey: string,
+    modelChoice: string,
+    showNotice = false
+  ) => {
+    const cleanKey = rawKey.trim();
+    const maskLocal = (val: string) =>
+      !val ? '' : val.length <= 8 ? '••••••••' : `${val.slice(0, 4)}••••••••${val.slice(-4)}`;
+
+    try {
+      if (cleanKey) {
+        window.localStorage.setItem('aenzoria_gemini_api_key', cleanKey);
+      } else {
+        window.localStorage.removeItem('aenzoria_gemini_api_key');
+      }
+      window.localStorage.setItem('aenzoria_gemini_model', modelChoice);
+    } catch {
+      // ignore localStorage errors
+    }
+
+    if (window.aenzoriaElectron?.saveGeminiConfig) {
+      const saved = await window.aenzoriaElectron.saveGeminiConfig({
+        apiKey: cleanKey,
+        model: modelChoice,
+      });
+      if (saved?.ok) {
+        setAiConfigured(Boolean(saved.configured));
+        setAiMaskedKey(saved.maskedKey || maskLocal(cleanKey));
+        setAiSource(saved.configured ? 'userData' : 'none');
+        if (typeof saved.encryptionAvailable === 'boolean') {
+          setAiEncryptionAvailable(saved.encryptionAvailable);
+        }
+        if (showNotice && cleanKey) {
+          setAiTestMsg({
+            ok: true,
+            text: 'API Key guardada automáticamente en config.json y localStorage.',
+          });
+        }
+      }
+      return;
+    }
+
+    setAiConfigured(Boolean(cleanKey));
+    setAiMaskedKey(maskLocal(cleanKey));
+    if (showNotice && cleanKey) {
+      setAiTestMsg({
+        ok: true,
+        text: 'API Key guardada en localStorage. Pulsa "Probar y Guardar" para verificar conexión.',
+      });
+    }
+  };
+
+  const handleGeminiInputChange = (nextVal: string) => {
+    setGeminiKeyInput(nextVal);
+    if (geminiSaveDebounceRef.current) {
+      window.clearTimeout(geminiSaveDebounceRef.current);
+    }
+    geminiSaveDebounceRef.current = window.setTimeout(() => {
+      geminiSaveDebounceRef.current = null;
+      void persistGeminiConfig(nextVal, aiModel, Boolean(nextVal.trim()));
+    }, 400);
+  };
+
+  const handlePasteGeminiKey = async () => {
+    try {
+      let clipText = '';
+      if (window.aenzoriaElectron?.getClipboardText) {
+        clipText = (await window.aenzoriaElectron.getClipboardText()) || '';
+      } else if (navigator.clipboard?.readText) {
+        clipText = (await navigator.clipboard.readText()) || '';
+      }
+      if (clipText.trim()) {
+        const clean = clipText.trim();
+        if (geminiSaveDebounceRef.current) {
+          window.clearTimeout(geminiSaveDebounceRef.current);
+          geminiSaveDebounceRef.current = null;
+        }
+        setGeminiKeyInput(clean);
+        await persistGeminiConfig(clean, aiModel, true);
+      }
+    } catch {
+      // clipboard permission denied
+    }
+  };
+
+  const handleTestAndSaveGeminiKey = async () => {
+    if (testingAiKey) return;
+    if (geminiSaveDebounceRef.current) {
+      window.clearTimeout(geminiSaveDebounceRef.current);
+      geminiSaveDebounceRef.current = null;
+    }
+    setTestingAiKey(true);
+    setAiTestMsg(null);
+    const cleanInput = geminiKeyInput.trim();
+    try {
+      await persistGeminiConfig(cleanInput, aiModel, false);
+      const payload = {
+        apiKey: cleanInput || undefined,
+        model: aiModel,
+      };
+      if (window.aenzoriaElectron?.testAndSaveGeminiKey) {
+        const res = await window.aenzoriaElectron.testAndSaveGeminiKey(payload);
+        if (res?.ok && res?.connected) {
+          setAiConfigured(true);
+          if (res.maskedKey) setAiMaskedKey(res.maskedKey);
+          if (res.model) setAiModel(res.model);
+          setAiSource('userData');
+          setAiTestMsg({
+            ok: true,
+            text: `Conectado correctamente (${res.model || aiModel}). Guardado en %APPDATA%\\AENZORIA\\config.json.`,
+          });
+        } else {
+          setAiTestMsg({
+            ok: false,
+            text: res?.error || 'Clave guardada localmente, pero Gemini rechazó la conexión.',
+          });
+        }
+      } else {
+        const res = await fetch('/api/ai/test-and-save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          connected?: boolean;
+          model?: string;
+          maskedKey?: string;
+          error?: string;
+        };
+        if (res.ok && data?.ok && data?.connected) {
+          setAiConfigured(true);
+          if (data.maskedKey) setAiMaskedKey(data.maskedKey);
+          if (data.model) setAiModel(data.model);
+          setAiTestMsg({
+            ok: true,
+            text: `Conectado correctamente (${data.model || aiModel}).`,
+          });
+        } else {
+          setAiTestMsg({
+            ok: false,
+            text: data?.error || 'No se pudo validar la API Key de Gemini.',
+          });
+        }
+      }
+    } catch (err) {
+      setAiTestMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Error al probar la API Key.',
+      });
+    } finally {
+      setTestingAiKey(false);
+    }
+  };
+
+  const handleClearGeminiKey = async () => {
+    if (geminiSaveDebounceRef.current) {
+      window.clearTimeout(geminiSaveDebounceRef.current);
+      geminiSaveDebounceRef.current = null;
+    }
+    try {
+      window.localStorage.removeItem('aenzoria_gemini_api_key');
+    } catch {
+      // ignore
+    }
+    setGeminiKeyInput('');
+    if (window.aenzoriaElectron?.clearGeminiKey) {
+      const res = await window.aenzoriaElectron.clearGeminiKey();
+      setAiConfigured(Boolean(res?.configured));
+      setAiMaskedKey(res?.maskedKey || '');
+      setAiSource(res?.configured ? 'env' : 'none');
+    } else {
+      setAiConfigured(false);
+      setAiMaskedKey('');
+      setAiSource('none');
+    }
+    setAiTestMsg({
+      ok: false,
+      text: 'Clave personalizada eliminada de config.json y localStorage.',
+    });
+  };
+
+  const handleCheckUpdates = async () => {
+    if (window.aenzoriaElectron?.checkForUpdates) {
+      setUpdaterState((prev) => ({ ...prev, status: 'checking', error: '' }));
+      const snap = await window.aenzoriaElectron.checkForUpdates();
+      if (snap) setUpdaterState(snap);
+      return;
+    }
+    setUpdaterState((prev) => ({ ...prev, status: 'checking', error: '' }));
+    try {
+      const res = await fetch('/api/release');
+      if (res.ok) {
+        const rel = (await res.json()) as {
+          version?: string;
+          hasInstaller?: boolean;
+          installerName?: string;
+          zipUrl?: string;
+        };
+        setUpdaterState((prev) => ({
+          ...prev,
+          status: 'not-available',
+          currentVersion: rel.version || prev.currentVersion,
+          lastCheckedAt: new Date().toISOString(),
+        }));
+      }
+    } catch {
+      setUpdaterState((prev) => ({
+        ...prev,
+        status: 'error',
+        error: 'No se pudo consultar el servidor de versiones.',
+      }));
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!window.aenzoriaElectron?.downloadUpdate) return;
+    const snap = await window.aenzoriaElectron.downloadUpdate();
+    if (snap) setUpdaterState(snap);
+  };
+
+  const handlePickLocalUpdate = async () => {
+    if (!window.aenzoriaElectron?.pickLocalUpdatePackage) return;
+    const snap = await window.aenzoriaElectron.pickLocalUpdatePackage();
+    if (snap) setUpdaterState(snap);
+  };
+
+  const handleInstallAndRestart = async () => {
+    if (!window.aenzoriaElectron?.installUpdateAndRestart || installingUpdate) return;
+    setInstallingUpdate(true);
+    try {
+      const res = await window.aenzoriaElectron.installUpdateAndRestart();
+      if (!res?.ok) {
+        setUpdaterState((prev) => ({
+          ...prev,
+          status: 'error',
+          error: res?.error || 'No se pudo iniciar la actualización.',
+        }));
+        setInstallingUpdate(false);
+      }
+    } catch (err) {
+      setUpdaterState((prev) => ({
+        ...prev,
+        status: 'error',
+        error: err instanceof Error ? err.message : 'Error al instalar la actualización.',
+      }));
+      setInstallingUpdate(false);
+    }
   };
 
   const patch = (partial: Partial<AenzoriaConfig>) => {
@@ -368,6 +779,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         src: processed.src,
         isGif: processed.isGif,
         bgRemoved: processed.bgRemoved,
+        bgMode: processed.bgMode,
+        eyeOverlay: true,
         createdAt: new Date().toISOString(),
       };
       const nextList = [nextPose, ...(config.mascot_custom_poses || [])];
@@ -385,6 +798,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } finally {
       setUploadingMascot(false);
     }
+  };
+
+  const handleToggleCustomEyeOverlay = (id: string) => {
+    const nextList = (config.mascot_custom_poses || []).map((c) =>
+      c.id === id ? { ...c, eyeOverlay: c.eyeOverlay === false } : c
+    );
+    patch({ mascot_custom_poses: nextList });
   };
 
   const handleDeleteCustomPose = (id: string) => {
@@ -475,13 +895,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           pos: config.pos,
           style: config.style,
           monitor: config.monitor,
+          offsetY: config.offset_y,
         });
         if (Array.isArray(nextList) && nextList.length > 0) {
           setPcDisplays(nextList);
         }
       }
       onTestHud(
-        `Pantalla sincronizada · ${activeDisplay.physicalWidth} × ${activeDisplay.physicalHeight}`,
+        `Pantalla sincronizada · ${activeDisplay.physicalWidth} × ${activeDisplay.physicalHeight} · ${activeDisplay.refreshHz} Hz`,
         undefined,
         '#3b82f6'
       );
@@ -501,8 +922,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left Sidebar: 15 Sections with colored rounded-square white SVG icons */}
-        <aside className="w-[232px] bg-[#090a0f] border-r border-white/12 p-3 flex flex-col justify-between shrink-0">
+        {/* Left Sidebar: 16 Sections with macOS Sequoia 3D Glass 32x32 squircles */}
+        <aside className="w-[246px] bg-[#090a0f] border-r border-white/12 p-3 flex flex-col justify-between shrink-0">
           <div className="flex items-center gap-2.5 px-2 py-2 mb-2">
             <img
               src="assets/aenzoria_icono.png"
@@ -517,32 +938,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          <nav className="flex-1 overflow-y-auto space-y-0.5 pr-1">
+          <nav className="flex-1 overflow-y-auto space-y-1 pr-1">
             {SECTIONS.map((s) => {
               const active = section === s.id;
+              const theme = APP_ICON_THEMES[s.id];
               return (
                 <button
                   key={s.id}
                   type="button"
                   onClick={() => setSection(s.id)}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  style={
                     active
-                      ? 'bg-white/12 text-white'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
+                      ? {
+                          boxShadow: `0 6px 20px -8px ${theme.glowStrong}, inset 0 1px 0 rgba(255,255,255,0.16)`,
+                        }
+                      : undefined
+                  }
+                  className={`group w-full flex items-center gap-3 px-2.5 py-1.5 rounded-[13px] border text-[12.5px] font-medium transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-white/[0.11] border-white/[0.18] backdrop-blur-md text-white'
+                      : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.06] hover:border-white/[0.08] hover:backdrop-blur-sm'
                   }`}
                 >
-                  <span
-                    className="w-6 h-6 rounded-[8px] flex items-center justify-center shrink-0 ring-1 ring-inset ring-white/25 text-white"
-                    style={{
-                      background: s.gradient,
-                      boxShadow: active ? `0 2px 10px ${s.glow}` : undefined,
-                    }}
-                  >
-                    <SectionIconSvg
-                      id={s.id}
-                      className="w-3.5 h-3.5 shrink-0 drop-shadow-sm"
-                    />
-                  </span>
+                  <AppIconSquircle
+                    id={s.id}
+                    size="settings"
+                    active={active}
+                    className={
+                      active
+                        ? 'scale-[1.08]'
+                        : 'group-hover:scale-[1.08] group-hover:brightness-110'
+                    }
+                  />
                   <span className="truncate">{s.label}</span>
                 </button>
               );
@@ -567,23 +994,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             className="flex items-center justify-between px-6 py-4 border-b border-white/8"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-3">
               {(() => {
                 const activeMeta = SECTIONS.find((s) => s.id === section);
                 if (!activeMeta) return null;
                 return (
-                  <span
-                    className="w-7 h-7 rounded-[9px] flex items-center justify-center shrink-0 ring-1 ring-inset ring-white/25 text-white"
-                    style={{
-                      background: activeMeta.gradient,
-                      boxShadow: `0 4px 12px ${activeMeta.glow}`,
-                    }}
-                  >
-                    <SectionIconSvg
-                      id={activeMeta.id}
-                      className="w-4 h-4 shrink-0 drop-shadow-sm"
-                    />
-                  </span>
+                  <AppIconSquircle
+                    id={activeMeta.id}
+                    size="header"
+                    active
+                  />
                 );
               })()}
               <h2 className="text-base font-display font-bold text-white">
@@ -623,7 +1043,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <Card title="Notch">
                   <Row label="Notch scale">
                     <Segmented
-                      options={['Auto', '100%', '115%', '130%', '150%']}
+                      options={['Auto', '85%', '100%', '115%', '130%', '150%']}
                       value={config.notch_scale}
                       onChange={(v) => patch({ notch_scale: v as NotchScale })}
                     />
@@ -681,32 +1101,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* 2. DISPLAY */}
             {section === 'display' && (
               <div className="space-y-4">
-                <Card title="Notch screen">
+                <Card title="Monitores conectados (Windows)">
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
                     <div className="flex items-center gap-2 text-xs text-zinc-300">
                       <span className="w-2 h-2 rounded-full bg-[#22c55e] shrink-0" />
                       <span className="font-mono-tabular font-semibold text-white">
                         {activeDisplay.physicalWidth} × {activeDisplay.physicalHeight}
                       </span>
-                      <span className="text-zinc-400">
-                        · {activeDisplay.isPrimary ? 'Main' : `Display ${activeDisplay.index + 1}`} ·{' '}
-                        {activeDisplay.refreshHz} Hz · {Math.round((activeDisplay.scaleFactor || 1) * 100)}%
+                      <span className="text-zinc-400 font-mono-tabular">
+                        · {activeDisplay.isPrimary ? 'Principal' : `Monitor ${activeDisplay.index + 1}`} ·{' '}
+                        {activeDisplay.refreshHz} Hz · Escala {Math.round((activeDisplay.scaleFactor || 1) * 100)}%
                       </span>
                     </div>
                     <button
                       type="button"
                       onClick={handleSyncPcDisplay}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#3b82f6]/18 hover:bg-[#3b82f6]/28 text-[11px] font-medium text-[#60a5fa] border border-[#3b82f6]/30 cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#3b82f6]/18 hover:bg-[#3b82f6]/28 text-[11px] font-medium text-[#60a5fa] border border-[#3b82f6]/30 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                     >
                       <RefreshCw
                         className={`w-3 h-3 ${syncingDisplay ? 'animate-spin' : ''}`}
                       />
-                      Sincronizar pantalla PC
+                      Detectar pantallas
                     </button>
                   </div>
 
                   <div className="flex flex-col items-center gap-3 py-2">
-                    <div className="flex flex-wrap items-center justify-center gap-3">
+                    <div className="flex flex-wrap items-center justify-center gap-3 w-full">
                       {resolvedDisplays.map((disp) => {
                         const selected = config.monitor === disp.index;
                         const notchAlign =
@@ -723,6 +1143,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             : config.ring_mode === 'Off'
                             ? 'transparent'
                             : config.accent;
+                        const previewScaleFactor =
+                          config.notch_scale === '85%'
+                            ? 0.85
+                            : config.notch_scale === '115%'
+                            ? 1.12
+                            : config.notch_scale === '130%'
+                            ? 1.24
+                            : config.notch_scale === '150%'
+                            ? 1.36
+                            : 1;
+                        const previewOffsetPx = Math.round(
+                          ((config.offset_y ?? 0) / 36) * 8 +
+                            (config.style === 'Floating' ? 4 : 0)
+                        );
                         return (
                           <button
                             key={disp.id}
@@ -734,25 +1168,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   pos: config.pos,
                                   style: config.style,
                                   monitor: disp.index,
+                                  offsetY: config.offset_y,
                                 })
                                 .catch(() => {});
                             }}
-                            className={`w-56 aspect-video rounded-xl border-2 overflow-hidden flex flex-col justify-between transition-all cursor-pointer relative ${
+                            className={`w-60 aspect-video rounded-xl border-2 overflow-hidden flex flex-col justify-between transition-all cursor-pointer relative ${
                               selected
                                 ? 'border-[#3b82f6] bg-gradient-to-b from-[#171c2d] via-[#121420] to-[#0c0d14] shadow-lg shadow-[#3b82f6]/15'
                                 : 'border-white/12 bg-[#12131a] hover:border-white/25'
                             }`}
                           >
-                            {/* Top PC Notch synced live */}
+                            {/* Top PC Notch live preview (position, style, scale & vertical offset) */}
                             <div
-                              className={`w-full flex ${notchAlign} ${
-                                config.style === 'Floating' ? 'pt-1.5' : ''
-                              }`}
+                              className={`w-full flex ${notchAlign}`}
+                              style={{ paddingTop: `${previewOffsetPx}px` }}
                             >
                               <div
-                                className={`h-3.5 px-2 bg-black border border-white/15 flex items-center gap-1.5 ${
+                                style={{
+                                  transform: `scale(${previewScaleFactor})`,
+                                  transformOrigin:
+                                    config.pos === 'Izquierda'
+                                      ? 'top left'
+                                      : config.pos === 'Derecha'
+                                      ? 'top right'
+                                      : 'top center',
+                                }}
+                                className={`h-3.5 px-2 bg-[#06070c]/95 border border-white/20 flex items-center gap-1.5 shadow-sm transition-transform duration-150 ${
                                   config.style === 'Floating'
                                     ? 'rounded-full'
+                                    : previewOffsetPx > 1
+                                    ? 'rounded-md'
                                     : 'rounded-b-md border-t-0'
                                 }`}
                               >
@@ -774,14 +1219,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </div>
                             </div>
 
-                            {/* Center PC Screen Resolution Label */}
+                            {/* Center PC Screen Resolution & Spec Label */}
                             <div className="flex flex-col items-center justify-center px-2">
                               <div className="text-[11px] font-mono-tabular font-semibold text-white">
                                 {disp.physicalWidth} × {disp.physicalHeight} ·{' '}
-                                {disp.isPrimary ? 'Main' : `Display ${disp.index + 1}`}
+                                {disp.refreshHz} Hz
                               </div>
-                              <div className="text-[9px] text-zinc-400 mt-0.5">
-                                {selected ? 'Pantalla activa del Notch' : 'Clic para mover aquí'}
+                              <div className="text-[9.5px] font-mono-tabular text-zinc-400 mt-0.5">
+                                {disp.isPrimary ? 'Monitor principal' : `Monitor ${disp.index + 1}`} · DPI{' '}
+                                {Math.round((disp.scaleFactor || 1) * 100)}%
+                              </div>
+                              <div className="text-[9px] text-sky-400/90 mt-0.5">
+                                {selected ? 'Notch activo aquí' : 'Clic para mover aquí'}
                               </div>
                             </div>
 
@@ -795,32 +1244,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                         );
                       })}
-
-                      {resolvedDisplays.length === 1 && (
-                        <button
-                          type="button"
-                          onClick={() => patch({ monitor: 1 })}
-                          className={`w-40 aspect-video rounded-xl border-2 p-2 flex flex-col justify-between items-center transition-colors cursor-pointer ${
-                            config.monitor === 1
-                              ? 'border-[#3b82f6] bg-[#161925]'
-                              : 'border-white/10 bg-[#101118] opacity-75 hover:opacity-100'
-                          }`}
-                        >
-                          <div className="w-11 h-2 rounded-b-md bg-black border border-white/15" />
-                          <div className="text-center">
-                            <div className="text-[10px] font-mono-tabular text-zinc-300">
-                              Display 2
-                            </div>
-                            <div className="text-[9px] text-zinc-500">
-                              Monitor secundario
-                            </div>
-                          </div>
-                          <div className="w-full h-2 bg-black/40 rounded-sm" />
-                        </button>
-                      )}
                     </div>
 
-                    <div className="w-full space-y-1 pt-1">
+                    <div className="w-full space-y-2.5 pt-2">
                       <Row label="Posición horizontal">
                         <Segmented
                           options={['Izquierda', 'Centro', 'Derecha']}
@@ -830,9 +1256,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         />
                       </Row>
-                      <Row label="Notch scale">
+                      <Row label="Escala del Notch">
                         <Segmented
-                          options={['Auto', '100%', '115%', '130%', '150%']}
+                          options={['Auto', '85%', '100%', '115%', '130%', '150%']}
                           value={config.notch_scale}
                           onChange={(v) =>
                             patch({ notch_scale: v as NotchScale })
@@ -848,23 +1274,106 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         />
                       </Row>
-                      <ToggleRow
-                        label="Hide in full screen"
-                        sub="Ocultar automáticamente al ver videos o juegos en pantalla completa"
-                        checked={config.hide_fs}
-                        onChange={(v) => patch({ hide_fs: v })}
-                      />
+                      <div className="flex items-center justify-between gap-4 pt-0.5">
+                        <div className="min-w-0">
+                          <div className="text-xs text-zinc-200">
+                            Margen superior (Offset Y)
+                          </div>
+                          <div className="text-[11px] text-zinc-500">
+                            Separación desde el borde superior de la pantalla
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <input
+                            type="range"
+                            min={0}
+                            max={36}
+                            step={1}
+                            value={config.offset_y ?? 0}
+                            onChange={(e) => {
+                              const nextY = Number(e.target.value);
+                              patch({ offset_y: nextY });
+                              window.aenzoriaElectron
+                                ?.syncDisplay?.({
+                                  pos: config.pos,
+                                  style: config.style,
+                                  monitor: config.monitor,
+                                  offsetY: nextY,
+                                })
+                                .catch(() => {});
+                            }}
+                            aria-label="Margen superior del Notch"
+                            className="w-32 h-1.5 accent-[#3b82f6] cursor-pointer"
+                          />
+                          <span className="w-11 text-right text-xs font-mono-tabular text-white">
+                            {config.offset_y ?? 0} px
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   </div>
+                </Card>
+
+                <Card title="Modos de visibilidad inteligente">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: 'always',
+                          title: 'Siempre visible',
+                          desc: 'Mantiene el Notch accesible sobre cualquier ventana normal.',
+                        },
+                        {
+                          id: 'maximized_safe',
+                          title: 'Discreto en maximizadas',
+                          desc: 'Se compacta sobre ventanas maximizadas sin tapar pestañas de Chrome.',
+                        },
+                        {
+                          id: 'desktop_only',
+                          title: 'Solo en el escritorio',
+                          desc: 'Se oculta al usar apps activas y aparece al volver al escritorio.',
+                        },
+                      ] as const
+                    ).map((mode) => {
+                      const active = (config.visibility_mode || 'maximized_safe') === mode.id;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() =>
+                            patch({ visibility_mode: mode.id as VisibilityMode })
+                          }
+                          className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#1a1f2e] border-[#3b82f6]'
+                              : 'bg-[#13141c] border-white/8 hover:border-white/20'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold text-white">
+                            {mode.title}
+                          </div>
+                          <div className="text-[11px] text-zinc-400 mt-1 leading-snug">
+                            {mode.desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <ToggleRow
+                    label="Ocultar en pantalla completa"
+                    sub="Oculta el Notch automáticamente al reproducir videos o juegos en fullscreen"
+                    checked={config.hide_fs}
+                    onChange={(v) => patch({ hide_fs: v })}
+                  />
                 </Card>
 
                 <Card title="Ring next to the clock">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                     {(
                       [
-                        { id: 'Auto', color: '#7c5cff', sub: 'Dinámico' },
-                        { id: 'Water', color: '#2f9bff', sub: 'Hidratación' },
-                        { id: 'To-do', color: '#2fb457', sub: 'Tareas' },
+                        { id: 'Auto', color: '#22C55E', sub: 'Dinámico' },
+                        { id: 'Water', color: '#38BDF8', sub: 'Hidratación' },
+                        { id: 'To-do', color: '#22C55E', sub: 'Tareas' },
                         { id: 'Off', color: '#52525b', sub: 'Oculto' },
                       ] as const
                     ).map((item) => {
@@ -907,7 +1416,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {/* 3. PAGES */}
             {section === 'pages' && (
-              <Card title="Dock pages (1–8)">
+              <Card title="Dock pages (1–9)">
                 <p className="text-xs text-zinc-400 mb-3">
                   Arrastra o usa las flechas para reordenar. Activa o desactiva
                   pestañas con los interruptores verdes.
@@ -925,25 +1434,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           if (dragIdx !== null) reorderPage(dragIdx, idx);
                           setDragIdx(null);
                         }}
-                        className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#181922] border border-white/6 cursor-grab active:cursor-grabbing"
+                        className="group flex items-center justify-between px-3 py-2 rounded-xl bg-[#181922] border border-white/6 hover:border-white/14 transition-colors cursor-grab active:cursor-grabbing"
                       >
                         <div className="flex items-center gap-2.5">
                           <GripVertical className="w-3.5 h-3.5 text-zinc-500" />
                           <span className="text-xs font-mono-tabular text-zinc-400 w-4">
                             {idx + 1}.
                           </span>
-                          <span
-                            className="w-6 h-6 rounded-[8px] flex items-center justify-center shrink-0 ring-1 ring-inset ring-white/25 text-white"
-                            style={{
-                              background:
-                                PAGE_LIST_GRADIENTS[p.id] || meta.color,
-                            }}
-                          >
-                            <PageIconSvg
-                              id={p.id}
-                              className="w-3.5 h-3.5 shrink-0 drop-shadow-sm"
-                            />
-                          </span>
+                          <AppIconSquircle
+                            id={p.id}
+                            size="settings"
+                            className="group-hover:scale-[1.06]"
+                          />
                           <span className="text-xs font-medium text-white">
                             {meta.label}
                           </span>
@@ -982,125 +1484,467 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             {/* 4. APPEARANCE */}
-            {section === 'appearance' && (
-              <div className="space-y-4">
-                <Card title="Notch style">
-                  <div className="grid grid-cols-2 gap-3">
-                    {(
-                      [
-                        {
-                          id: 'Classic',
-                          sub: 'Pegado al borde superior',
-                        },
-                        {
-                          id: 'Floating',
-                          sub: 'Flotando bajo el borde',
-                        },
-                      ] as const
-                    ).map((st) => {
-                      const active = config.style === st.id;
-                      return (
-                        <button
-                          key={st.id}
-                          type="button"
-                          onClick={() => patch({ style: st.id })}
-                          className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-[#1a1c28] border-[#ec4899]'
-                              : 'bg-[#13141c] border-white/8 hover:border-white/20'
-                          }`}
-                        >
-                          <div className="h-14 rounded-lg bg-[#07070b] border border-white/10 flex justify-center mb-2 overflow-hidden">
-                            <div
-                              className={`w-24 h-5 bg-[#15161f] border border-white/20 ${
-                                st.id === 'Classic'
-                                  ? 'rounded-b-xl border-t-0'
-                                  : 'rounded-xl mt-2'
-                              }`}
-                            />
-                          </div>
-                          <div className="text-xs font-semibold text-white">
-                            {st.id}
-                          </div>
-                          <div className="text-[11px] text-zinc-400">
-                            {st.sub}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </Card>
+            {section === 'appearance' && (() => {
+              const activeTheme: SurfaceTheme =
+                config.surface_theme || (config.glass ? 'midnight' : 'obsidian');
+              const activeRadius: CornerRoundness = config.corner_roundness || 'normal';
+              const clampedOpacity = Math.max(75, Math.min(100, config.opacity ?? 100));
+              const glowBorderOn = config.notch_glow_border ?? true;
+              const shadowOn = config.notch_shadow ?? true;
+              const selectedAccentMeta = ACCENT_PRESETS.find(
+                (p) => p.color.toLowerCase() === (config.accent || '').toLowerCase()
+              );
+              const previewRadiusPx =
+                activeRadius === 'compact'
+                  ? 10
+                  : activeRadius === 'ultra'
+                  ? 22
+                  : 15;
+              const previewSurfaceBg =
+                activeTheme === 'obsidian'
+                  ? `rgba(9, 9, 13, ${(clampedOpacity / 100).toFixed(2)})`
+                  : activeTheme === 'adaptive'
+                  ? `linear-gradient(135deg, ${ambientPrimaryColor}40 0%, rgba(12, 14, 22, ${Math.min(0.94, (clampedOpacity / 100) * 0.9).toFixed(2)}) 70%)`
+                  : `rgba(18, 21, 32, ${Math.min(0.92, (clampedOpacity / 100) * 0.84).toFixed(2)})`;
+              const roundnessOptions = [
+                { id: 'compact' as CornerRoundness, label: 'Compacto' },
+                { id: 'normal' as CornerRoundness, label: 'Normal' },
+                { id: 'ultra' as CornerRoundness, label: 'Ultra Redondeado' },
+              ];
+              const currentRoundnessLabel =
+                roundnessOptions.find((o) => o.id === activeRadius)?.label || 'Normal';
 
-                <Card title="Estilo y animación">
-                  <ToggleRow
-                    label="Glass (desenfoque detrás del notch)"
-                    checked={config.glass}
-                    onChange={(v) => patch({ glass: v })}
-                  />
-                  <Row label="Glass tint">
-                    <Stepper
-                      value={config.glass_tint}
-                      unit="%"
-                      step={5}
-                      min={0}
-                      max={100}
-                      onChange={(v) => patch({ glass_tint: v })}
-                    />
-                  </Row>
-                  <Row label="Open the notch">
-                    <Segmented
-                      options={['Hover', 'Click']}
-                      value={config.open_mode}
-                      onChange={(v) =>
-                        patch({
-                          open_mode: v as AenzoriaConfig['open_mode'],
-                        })
-                      }
-                    />
-                  </Row>
-                  <ToggleRow
-                    label="Page icons"
-                    sub="Mostrar iconos de página en lugar de los puntos paginadores"
-                    checked={config.page_icons}
-                    onChange={(v) => patch({ page_icons: v })}
-                  />
-                  <Row label="Animation speed">
-                    <Segmented
-                      options={['Normal', 'Fast']}
-                      value={config.anim_speed}
-                      onChange={(v) =>
-                        patch({
-                          anim_speed: v as AenzoriaConfig['anim_speed'],
-                        })
-                      }
-                    />
-                  </Row>
-                  <ToggleRow
-                    label="Motion blur"
-                    checked={config.motion_blur}
-                    onChange={(v) => patch({ motion_blur: v })}
-                  />
-                  <Row label="Color de acento">
-                    <div className="flex items-center gap-2">
-                      {ACCENT_PRESETS.map((c) => (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => patch({ accent: c })}
-                          aria-label={`Color ${c}`}
-                          className={`w-6 h-6 rounded-full cursor-pointer transition-transform ${
-                            config.accent === c
-                              ? 'ring-2 ring-white scale-110'
-                              : 'opacity-75 hover:opacity-100'
-                          }`}
-                          style={{ backgroundColor: c }}
-                        />
-                      ))}
+              return (
+                <div className="space-y-4">
+                  {/* 1. Notch Style Cards with Real Desktop Preview */}
+                  <Card title="Estilo del Notch">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {(
+                        [
+                          {
+                            id: 'Classic' as const,
+                            title: 'Classic',
+                            sub: 'Pegado al borde superior con curvas integradas',
+                          },
+                          {
+                            id: 'Floating' as const,
+                            title: 'Floating',
+                            sub: 'Cápsula flotante separada con sombra profunda',
+                          },
+                        ] as const
+                      ).map((st) => {
+                        const active = config.style === st.id;
+                        const isClassic = st.id === 'Classic';
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => patch({ style: st.id })}
+                            className="p-3 rounded-xl border text-left transition-all cursor-pointer bg-[#13141c] hover:bg-[#171924]"
+                            style={{
+                              borderColor: active
+                                ? config.accent
+                                : 'rgba(255, 255, 255, 0.08)',
+                              boxShadow: active
+                                ? `0 0 0 1px ${config.accent}55, 0 10px 26px -12px ${config.accent}66`
+                                : undefined,
+                            }}
+                          >
+                            {/* Miniature Desktop Wallpaper Scene */}
+                            <div
+                              className="relative h-24 rounded-lg border border-white/12 mb-2.5 overflow-hidden select-none"
+                              style={{
+                                background:
+                                  'radial-gradient(circle at 18% 22%, #38bdf8 0%, transparent 48%), radial-gradient(circle at 82% 28%, #a855f7 0%, transparent 52%), radial-gradient(circle at 52% 90%, #ec4899 0%, transparent 56%), linear-gradient(135deg, #0b1022 0%, #1c1b3a 55%, #160f29 100%)',
+                              }}
+                            >
+                              {/* Subtle top edge highlight */}
+                              <div className="absolute inset-x-0 top-0 h-px bg-white/25" />
+
+                              {/* Integrated Top Notch (Classic) vs Floating Capsule */}
+                              <div
+                                className={`relative z-10 flex justify-center w-full ${
+                                  isClassic ? 'pt-0' : 'pt-2.5'
+                                }`}
+                              >
+                                <div className="relative flex items-start justify-center">
+                                  {isClassic && (
+                                    <svg
+                                      width="10"
+                                      height="10"
+                                      viewBox="0 0 10 10"
+                                      className="shrink-0 -mr-[0.5px]"
+                                      aria-hidden="true"
+                                    >
+                                      <path
+                                        d="M0 0 H10 V10 C10 4.5 5.5 0 0 0 Z"
+                                        fill="#09090d"
+                                      />
+                                    </svg>
+                                  )}
+                                  <div
+                                    className="flex items-center justify-between gap-2 px-2.5 h-8 min-w-[136px] transition-all duration-200"
+                                    style={{
+                                      background: previewSurfaceBg,
+                                      backdropFilter:
+                                        activeTheme !== 'obsidian' ? 'blur(12px)' : undefined,
+                                      borderTopLeftRadius: isClassic ? 0 : `${previewRadiusPx}px`,
+                                      borderTopRightRadius: isClassic ? 0 : `${previewRadiusPx}px`,
+                                      borderBottomLeftRadius: `${previewRadiusPx}px`,
+                                      borderBottomRightRadius: `${previewRadiusPx}px`,
+                                      border: glowBorderOn
+                                        ? isClassic
+                                          ? `1px solid ${config.accent}66`
+                                          : `1px solid ${config.accent}77`
+                                        : '1px solid rgba(255,255,255,0.08)',
+                                      borderTopWidth: isClassic ? 0 : 1,
+                                      boxShadow: shadowOn
+                                        ? isClassic
+                                          ? '0 8px 18px rgba(0, 0, 0, 0.72)'
+                                          : '0 12px 24px rgba(0, 0, 0, 0.85), 0 2px 8px rgba(0, 0, 0, 0.5)'
+                                        : 'none',
+                                    }}
+                                  >
+                                    <img
+                                      src="assets/mascots/poses/s3_sit.png"
+                                      alt=""
+                                      className="w-5 h-5 object-contain shrink-0"
+                                      draggable={false}
+                                    />
+                                    <span className="text-[11px] font-display font-bold text-white tracking-tight tabular-nums">
+                                      10:42
+                                    </span>
+                                    <span
+                                      className="w-3.5 h-3.5 rounded-full border-2 shrink-0"
+                                      style={{
+                                        borderColor: `${config.accent}44`,
+                                        borderTopColor: config.accent,
+                                      }}
+                                    />
+                                  </div>
+                                  {isClassic && (
+                                    <svg
+                                      width="10"
+                                      height="10"
+                                      viewBox="0 0 10 10"
+                                      className="shrink-0 -ml-[0.5px]"
+                                      aria-hidden="true"
+                                    >
+                                      <path
+                                        d="M10 0 H0 V10 C0 4.5 4.5 0 10 0 Z"
+                                        fill="#09090d"
+                                      />
+                                    </svg>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Decorative miniature desktop taskbar at bottom */}
+                              <div className="absolute inset-x-0 bottom-0 h-3.5 bg-black/35 backdrop-blur-md border-t border-white/10 flex items-center justify-center gap-1.5">
+                                <span
+                                  className="w-2 h-2 rounded-[2px]"
+                                  style={{ backgroundColor: config.accent }}
+                                />
+                                <span className="w-2 h-2 rounded-[2px] bg-white/30" />
+                                <span className="w-2 h-2 rounded-[2px] bg-white/25" />
+                                <span className="w-2 h-2 rounded-[2px] bg-white/20" />
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-display font-semibold text-white">
+                                {st.title}
+                              </span>
+                              {active && (
+                                <Check
+                                  className="w-3.5 h-3.5 shrink-0"
+                                  style={{
+                                    color:
+                                      config.accent.toLowerCase() === '#f4f4f8'
+                                        ? '#ffffff'
+                                        : config.accent,
+                                  }}
+                                />
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
+                              {st.sub}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
-                  </Row>
-                </Card>
-              </div>
-            )}
+                  </Card>
+
+                  {/* 2. Theme & Surface */}
+                  <Card title="Tema y Superficie">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          {
+                            id: 'obsidian' as SurfaceTheme,
+                            title: 'Obsidian Dark',
+                            desc: 'Negro OLED puro #09090D',
+                            previewBg: '#09090D',
+                            previewAccent: 'rgba(255,255,255,0.06)',
+                          },
+                          {
+                            id: 'midnight' as SurfaceTheme,
+                            title: 'Midnight Glass',
+                            desc: 'Cristal oscuro con blur',
+                            previewBg: 'rgba(24, 28, 44, 0.72)',
+                            previewAccent: 'rgba(148, 163, 184, 0.25)',
+                          },
+                          {
+                            id: 'adaptive' as SurfaceTheme,
+                            title: 'Adaptive Album',
+                            desc: 'Tinte según carátula',
+                            previewBg: `linear-gradient(135deg, ${ambientPrimaryColor}55, rgba(13, 15, 24, 0.9))`,
+                            previewAccent: `${ambientPrimaryColor}88`,
+                          },
+                        ] as const
+                      ).map((t) => {
+                        const active = activeTheme === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              if (t.id === 'obsidian') {
+                                patch({
+                                  surface_theme: 'obsidian',
+                                  glass: false,
+                                  glass_tint: 0,
+                                });
+                              } else if (t.id === 'midnight') {
+                                patch({
+                                  surface_theme: 'midnight',
+                                  glass: true,
+                                  glass_tint: Math.max(25, config.glass_tint || 35),
+                                });
+                              } else {
+                                patch({
+                                  surface_theme: 'adaptive',
+                                  glass: true,
+                                  glass_tint: Math.max(20, config.glass_tint || 30),
+                                });
+                              }
+                            }}
+                            className="p-2.5 rounded-xl border text-left transition-all cursor-pointer bg-[#12131b] hover:bg-[#171924]"
+                            style={{
+                              borderColor: active
+                                ? config.accent
+                                : 'rgba(255,255,255,0.08)',
+                              boxShadow: active
+                                ? `0 0 0 1px ${config.accent}44`
+                                : undefined,
+                            }}
+                          >
+                            <div
+                              className="h-9 rounded-lg border border-white/12 mb-2 flex items-center justify-between px-2.5 overflow-hidden relative"
+                              style={{
+                                background: t.previewBg,
+                                backdropFilter: t.id !== 'obsidian' ? 'blur(10px)' : undefined,
+                              }}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full"
+                                  style={{ backgroundColor: t.previewAccent }}
+                                />
+                                <span className="h-1.5 w-8 rounded-full bg-white/25" />
+                              </div>
+                              {active && (
+                                <Check
+                                  className="w-3.5 h-3.5 shrink-0"
+                                  style={{
+                                    color:
+                                      config.accent.toLowerCase() === '#f4f4f8'
+                                        ? '#ffffff'
+                                        : config.accent,
+                                  }}
+                                />
+                              )}
+                            </div>
+                            <div className="text-xs font-semibold text-white">
+                              {t.title}
+                            </div>
+                            <div className="text-[10.5px] text-zinc-400 mt-0.5">
+                              {t.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Card>
+
+                  {/* 3. Accent Color, Opacity, Glow/Shadow & Corner Roundness */}
+                  <Card title="Personalización en Vivo">
+                    <div className="flex flex-col gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="text-xs text-zinc-200 font-medium">
+                            Color de acento
+                          </div>
+                          <div className="text-[11px] text-zinc-400 tabular-nums">
+                            {selectedAccentMeta
+                              ? `${selectedAccentMeta.label} · ${selectedAccentMeta.color}`
+                              : config.accent}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {ACCENT_PRESETS.map((preset) => {
+                            const selected =
+                              (config.accent || '').toLowerCase() ===
+                              preset.color.toLowerCase();
+                            return (
+                              <button
+                                key={preset.color}
+                                type="button"
+                                onClick={() => patch({ accent: preset.color })}
+                                aria-label={`${preset.label} (${preset.color})`}
+                                title={preset.label}
+                                className={`w-6 h-6 rounded-full cursor-pointer transition-all flex items-center justify-center ${
+                                  selected
+                                    ? 'ring-2 ring-white ring-offset-2 ring-offset-[#12131a] scale-110'
+                                    : 'opacity-80 hover:opacity-100 hover:scale-105'
+                                }`}
+                                style={{
+                                  backgroundColor: preset.color,
+                                  boxShadow: selected
+                                    ? `0 0 12px ${preset.color}88`
+                                    : undefined,
+                                }}
+                              >
+                                {selected && (
+                                  <Check
+                                    className="w-3 h-3"
+                                    strokeWidth={2.5}
+                                    style={{
+                                      color:
+                                        preset.color.toLowerCase() === '#f4f4f8'
+                                          ? '#09090d'
+                                          : '#ffffff',
+                                    }}
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-white/6 space-y-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <div className="text-xs text-zinc-200 font-medium">
+                              Transparencia / Opacidad del Notch
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              Ajusta la densidad del fondo en vivo (75% – 100%)
+                            </div>
+                          </div>
+                          <span className="text-xs font-mono-tabular font-semibold text-white shrink-0">
+                            {clampedOpacity}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={75}
+                          max={100}
+                          step={1}
+                          value={clampedOpacity}
+                          onChange={(e) =>
+                            patch({ opacity: Number(e.target.value) })
+                          }
+                          aria-label="Opacidad del notch"
+                          className="w-full win11-slider"
+                          style={
+                            {
+                              '--slider-accent': config.accent,
+                              background: `linear-gradient(to right, ${config.accent} ${
+                                ((clampedOpacity - 75) / 25) * 100
+                              }%, rgba(255,255,255,0.14) ${
+                                ((clampedOpacity - 75) / 25) * 100
+                              }%)`,
+                            } as React.CSSProperties
+                          }
+                        />
+                      </div>
+
+                      <div className="pt-2 border-t border-white/6 space-y-2.5">
+                        <ToggleRow
+                          label="Borde luminoso (1px glass border)"
+                          sub="Contorno sutil alrededor de la cápsula del notch"
+                          checked={glowBorderOn}
+                          onChange={(v) => patch({ notch_glow_border: v })}
+                        />
+                        <ToggleRow
+                          label="Sombra flotante profunda"
+                          sub="Elevación ambiental debajo del notch sobre tus ventanas"
+                          checked={shadowOn}
+                          onChange={(v) => patch({ notch_shadow: v })}
+                        />
+                      </div>
+
+                      <div className="pt-2 border-t border-white/6">
+                        <Row label="Radio de bordes">
+                          <Segmented
+                            options={roundnessOptions.map((o) => o.label)}
+                            value={currentRoundnessLabel}
+                            onChange={(label) => {
+                              const found = roundnessOptions.find(
+                                (o) => o.label === label
+                              );
+                              if (found) {
+                                patch({ corner_roundness: found.id });
+                              }
+                            }}
+                          />
+                        </Row>
+                      </div>
+                    </div>
+                  </Card>
+
+                  {/* 4. Interaction & Animation Behavior */}
+                  <Card title="Comportamiento y Animación">
+                    <Row label="Abrir el notch">
+                      <Segmented
+                        options={['Hover', 'Click']}
+                        value={config.open_mode}
+                        onChange={(v) =>
+                          patch({
+                            open_mode: v as AenzoriaConfig['open_mode'],
+                          })
+                        }
+                      />
+                    </Row>
+                    <ToggleRow
+                      label="Íconos en el dock"
+                      sub="Mostrar iconos vectoriales en lugar de los puntos paginadores"
+                      checked={config.page_icons}
+                      onChange={(v) => patch({ page_icons: v })}
+                    />
+                    <Row label="Velocidad de animación">
+                      <Segmented
+                        options={['Normal', 'Fast']}
+                        value={config.anim_speed}
+                        onChange={(v) =>
+                          patch({
+                            anim_speed: v as AenzoriaConfig['anim_speed'],
+                          })
+                        }
+                      />
+                    </Row>
+                    <ToggleRow
+                      label="Motion blur"
+                      checked={config.motion_blur}
+                      onChange={(v) => patch({ motion_blur: v })}
+                    />
+                  </Card>
+                </div>
+              );
+            })()}
 
             {/* 5. MASCOTA */}
             {section === 'mascot' && (
@@ -1109,18 +1953,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div
                   className="rounded-2xl border border-white/10 p-4 flex flex-col sm:flex-row items-center justify-between gap-4 relative overflow-hidden"
                   style={{
-                    background: `radial-gradient(circle at 22% 50%, ${config.accent}24, #0d0e15 70%)`,
+                    background: `radial-gradient(circle at 18% 50%, ${config.accent}24, #0d0e15 68%)`,
                   }}
                 >
                   <div className="flex items-center gap-4">
-                    <div className="w-24 h-24 rounded-2xl bg-[#07070c]/90 border border-white/10 flex items-center justify-center shrink-0 shadow-inner overflow-visible">
+                    <div className="w-24 h-24 flex items-center justify-center shrink-0 overflow-visible">
                       <AenzoriaMascot
-                        size={84}
+                        size={86}
                         pose={livePreviewPose}
                         customPoses={config.mascot_custom_poses}
                         animate={config.mascot_breathing}
                         talking={previewTalking}
-                        musicPlaying={livePreviewPose === 'music'}
+                        musicPlaying={livePreviewPose === 'music' || livePreviewPose === 'dj'}
                         eyesFollow={config.eyes_follow}
                         accent={config.accent}
                         onPet={() => {
@@ -1130,14 +1974,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                     <div className="space-y-1">
-                      <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
+                      <div className="text-[11px] font-medium flex items-center gap-1.5">
                         <span
-                          className="w-2 h-2 rounded-full"
-                          style={{ backgroundColor: config.accent }}
-                        />
-                        {config.mascot_mode === 'auto'
-                          ? 'Modo Automático'
-                          : 'Modo Pose fija'}
+                          className={
+                            config.mascot_mode === 'fixed'
+                              ? 'text-[#34d399] font-semibold'
+                              : 'text-[#c4b5fd]'
+                          }
+                        >
+                          {config.mascot_mode === 'auto'
+                            ? 'Modo Automático'
+                            : 'Modo Pose fija'}
+                        </span>
+                        {config.mascot_mode === 'fixed' && (
+                          <>
+                            <span className="text-zinc-500" aria-hidden="true">·</span>
+                            <span className="text-zinc-400">Fijada</span>
+                          </>
+                        )}
                       </div>
                       <h3 className="text-base font-display font-bold text-white">
                         {livePoseMeta.label}
@@ -1151,7 +2005,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setPreviewTalking((v) => !v)}
+                      onClick={() => {
+                        const next = !previewTalking;
+                        if (next) {
+                          setPreviewTalking(true);
+                          speakNaturalVoice({
+                            text: '¡Miau! Soy Aenzoria, tu asistente en Windows 11. Estoy lista para ayudarte con lo que necesites.',
+                            voice: config.voice_id || 'es-CL-CatalinaNeural',
+                            onStart: () => setPreviewTalking(true),
+                            onEnd: () => setPreviewTalking(false),
+                          }).catch(() => setPreviewTalking(false));
+                        } else {
+                          stopActiveSpeech();
+                          setPreviewTalking(false);
+                        }
+                      }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                         previewTalking
                           ? 'bg-[#38bdf8]/25 text-[#67e8f9] border border-[#38bdf8]/50'
@@ -1160,17 +2028,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       {previewTalking ? 'Hablando' : 'Probar voz'}
                     </button>
-                    {previewPoseId && previewPoseId !== config.mascot_fixed_pose && (
-                      <button
-                        type="button"
-                        onClick={() => handleLockPose(previewPoseId)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
-                        style={{ backgroundColor: config.accent }}
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                        Fijar esta pose
-                      </button>
-                    )}
+                    {previewPoseId &&
+                      !(
+                        config.mascot_mode === 'fixed' &&
+                        config.mascot_fixed_pose === previewPoseId
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => handleLockPose(previewPoseId)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer bg-gradient-to-r from-[#8b5cf6] to-[#10b981] hover:opacity-95"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          Fijar esta pose
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1192,7 +2063,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {
                           id: 'auto' as MascotMode,
                           title: 'Automático',
-                          desc: 'Reacciona a música, Chat, Pomodoro, hover e inactividad',
+                          desc: 'Reacciona a música, Chat, Pomodoro, juego y alertas',
                         },
                         {
                           id: 'fixed' as MascotMode,
@@ -1212,7 +2083,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }}
                           className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                             active
-                              ? 'bg-[#1c1829] border-[#a855f7]'
+                              ? m.id === 'fixed'
+                                ? 'bg-[#121f1c] border-[#10b981]'
+                                : 'bg-[#1c1829] border-[#a855f7]'
                               : 'bg-[#12131b] border-white/8 hover:border-white/20'
                           }`}
                         >
@@ -1221,7 +2094,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {m.title}
                             </span>
                             {active && (
-                              <Check className="w-3.5 h-3.5 text-[#a855f7]" />
+                              <Check
+                                className={`w-3.5 h-3.5 ${
+                                  m.id === 'fixed' ? 'text-[#34d399]' : 'text-[#a855f7]'
+                                }`}
+                              />
                             )}
                           </div>
                           <p className="text-[11px] text-zinc-400 mt-1">
@@ -1243,7 +2120,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onChange={(e) => setRemoveBgOnUpload(e.target.checked)}
                         className="rounded accent-[#a855f7] cursor-pointer"
                       />
-                      Quitar fondo blanco al subir imagen (PNG/JPG)
+                      Quitar fondo blanco/oscuro al subir imagen (PNG/GIF)
                     </label>
 
                     <div className="flex items-center gap-2">
@@ -1277,8 +2154,94 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="text-xs text-red-400">{uploadError}</div>
                   )}
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    {BUILTIN_MASCOT_POSES.map((pose) => {
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-zinc-400">
+                        {BUILTIN_MASCOT_POSES.length} poses oficiales + {(config.mascot_custom_poses || []).length} personalizadas
+                      </span>
+
+                      <div className="relative flex-1 min-w-[200px] max-w-[280px]">
+                        <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={poseSearchQuery}
+                          onChange={(e) => setPoseSearchQuery(e.target.value)}
+                          placeholder="Buscar pose (ej. mago, lluvia, vr...)"
+                          className="w-full rounded-lg bg-[#0d0e15] border border-white/10 pl-8 pr-7 py-1.5 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-white/25"
+                        />
+                        {poseSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setPoseSearchQuery('')}
+                            aria-label="Limpiar búsqueda"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                      <button
+                        type="button"
+                        onClick={() => setPoseGalleryFilter('all')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          poseGalleryFilter === 'all'
+                            ? 'bg-white/14 text-white border border-white/15'
+                            : 'bg-[#0d0e15] text-zinc-400 border border-white/8 hover:text-zinc-200'
+                        }`}
+                      >
+                        Todas ({BUILTIN_MASCOT_POSES.length})
+                      </button>
+                      {MASCOT_POSE_CATEGORIES.map((cat) => {
+                        const count = BUILTIN_MASCOT_POSES.filter(
+                          (p) => p.category === cat.id
+                        ).length;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setPoseGalleryFilter(cat.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                              poseGalleryFilter === cat.id
+                                ? 'bg-white/14 text-white border border-white/15'
+                                : 'bg-[#0d0e15] text-zinc-400 border border-white/8 hover:text-zinc-200'
+                            }`}
+                          >
+                            {cat.label} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const q = poseSearchQuery.trim().toLowerCase();
+                    const filteredPoses = BUILTIN_MASCOT_POSES.filter((p) => {
+                      const matchesCat =
+                        poseGalleryFilter === 'all' ||
+                        p.category === poseGalleryFilter;
+                      if (!matchesCat) return false;
+                      if (!q) return true;
+                      return (
+                        p.label.toLowerCase().includes(q) ||
+                        p.hint.toLowerCase().includes(q) ||
+                        p.id.toLowerCase().includes(q)
+                      );
+                    });
+                    const filteredCustom = (config.mascot_custom_poses || []).filter(
+                      (cp) => !q || cp.label.toLowerCase().includes(q)
+                    );
+                    return (
+                      <>
+                        {filteredPoses.length === 0 && filteredCustom.length === 0 ? (
+                          <div className="rounded-xl border border-white/8 bg-[#101119] p-6 text-center text-xs text-zinc-400">
+                            No se encontraron poses con “{poseSearchQuery}”.
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+                            {filteredPoses.map((pose) => {
                       const isFixedSelected =
                         config.mascot_mode === 'fixed' &&
                         config.mascot_fixed_pose === pose.id;
@@ -1297,18 +2260,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }}
                           className={`group relative rounded-xl border p-2.5 flex flex-col items-center text-center transition-all cursor-pointer ${
                             isFixedSelected
-                              ? 'bg-[#1c172b] border-[#a855f7]'
+                              ? 'bg-[#151c22] border-[#10b981] shadow-[0_0_16px_rgba(16,185,129,0.16)]'
                               : isPreviewing
-                              ? 'bg-[#181925] border-white/30'
+                              ? 'bg-[#181925] border-[#a855f7]/70'
                               : 'bg-[#101119] border-white/8 hover:border-white/20'
                           }`}
                         >
-                          <div className="w-16 h-16 rounded-xl bg-[#0b0c14] border border-white/10 flex items-center justify-center mb-2 overflow-visible shrink-0">
+                          <div className="w-16 h-16 flex items-center justify-center mb-1.5 overflow-visible shrink-0">
                             <AenzoriaMascot
-                              size={52}
+                              size={56}
                               pose={pose.id}
                               customPoses={config.mascot_custom_poses}
                               animate={config.mascot_breathing}
+                              musicPlaying={
+                                pose.id === 'music' ||
+                                pose.id === 'dj' ||
+                                pose.id === 's3_music' ||
+                                pose.id === 's4_music_side' ||
+                                pose.id === 's5_dj' ||
+                                pose.id === 's6_music' ||
+                                pose.id === 's6_dj_sit'
+                              }
                               eyesFollow={isPreviewing && config.eyes_follow}
                               accent={config.accent}
                               onPet={() => handleSelectPoseCard(pose.id)}
@@ -1326,10 +2298,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               e.stopPropagation();
                               handleLockPose(pose.id);
                             }}
-                            className={`mt-2 px-2 py-0.5 rounded-md text-[10px] font-medium cursor-pointer transition-colors ${
+                            className={`mt-2 px-2.5 py-0.5 rounded-md text-[10px] cursor-pointer transition-all ${
                               isFixedSelected
-                                ? 'bg-[#a855f7] text-white'
-                                : 'bg-white/6 text-zinc-300 hover:bg-white/14'
+                                ? 'bg-gradient-to-r from-[#8b5cf6] to-[#10b981] text-white font-semibold shadow-[0_2px_8px_rgba(16,185,129,0.35)]'
+                                : 'bg-white/6 text-zinc-300 font-medium hover:bg-white/14'
                             }`}
                           >
                             {isFixedSelected ? 'Fijada' : 'Fijar'}
@@ -1338,11 +2310,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       );
                     })}
 
-                    {(config.mascot_custom_poses || []).map((cp) => {
+                            {filteredCustom.map((cp) => {
                       const isFixedSelected =
                         config.mascot_mode === 'fixed' &&
                         config.mascot_fixed_pose === cp.id;
                       const isPreviewing = livePreviewPose === cp.id;
+                      const hasEyeOverlay = cp.eyeOverlay !== false;
                       return (
                         <div
                           key={cp.id}
@@ -1357,9 +2330,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }}
                           className={`group relative rounded-xl border p-2.5 flex flex-col items-center text-center transition-all cursor-pointer ${
                             isFixedSelected
-                              ? 'bg-[#1c172b] border-[#a855f7]'
+                              ? 'bg-[#151c22] border-[#10b981] shadow-[0_0_16px_rgba(16,185,129,0.16)]'
                               : isPreviewing
-                              ? 'bg-[#181925] border-white/30'
+                              ? 'bg-[#181925] border-[#a855f7]/70'
                               : 'bg-[#101119] border-white/8 hover:border-white/20'
                           }`}
                         >
@@ -1371,17 +2344,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             }}
                             title="Eliminar pose personalizada"
                             aria-label="Eliminar pose"
-                            className="absolute top-1.5 right-1.5 p-1 rounded-md text-zinc-500 hover:text-red-400 hover:bg-white/8 cursor-pointer"
+                            className="absolute top-1.5 right-1.5 z-10 p-1 rounded-md text-zinc-500 hover:text-red-400 hover:bg-white/8 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
-                          <div className="w-16 h-16 rounded-xl bg-[#07070b] border border-white/6 flex items-center justify-center mb-2 overflow-visible">
+                          <div className="w-16 h-16 flex items-center justify-center mb-1.5 overflow-visible shrink-0">
                             <AenzoriaMascot
-                              size={52}
+                              size={56}
                               pose={cp.id}
                               customPoses={config.mascot_custom_poses}
                               animate={config.mascot_breathing}
-                              eyesFollow={false}
+                              eyesFollow={config.eyes_follow}
                               accent={config.accent}
                               onPet={() => handleSelectPoseCard(cp.id)}
                             />
@@ -1396,24 +2369,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               ? 'Sin fondo'
                               : 'Personalizada'}
                           </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleLockPose(cp.id);
-                            }}
-                            className={`mt-2 px-2 py-0.5 rounded-md text-[10px] font-medium cursor-pointer transition-colors ${
-                              isFixedSelected
-                                ? 'bg-[#a855f7] text-white'
-                                : 'bg-white/6 text-zinc-300 hover:bg-white/14'
-                            }`}
-                          >
-                            {isFixedSelected ? 'Fijada' : 'Fijar'}
-                          </button>
+                          <div className="mt-2 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleLockPose(cp.id);
+                              }}
+                              className={`px-2.5 py-0.5 rounded-md text-[10px] cursor-pointer transition-all ${
+                                isFixedSelected
+                                  ? 'bg-gradient-to-r from-[#8b5cf6] to-[#10b981] text-white font-semibold shadow-[0_2px_8px_rgba(16,185,129,0.35)]'
+                                  : 'bg-white/6 text-zinc-300 font-medium hover:bg-white/14'
+                              }`}
+                            >
+                              {isFixedSelected ? 'Fijada' : 'Fijar'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleCustomEyeOverlay(cp.id);
+                              }}
+                              title="Activar/desactivar brillo y parpadeo ocular superpuesto"
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] cursor-pointer transition-colors ${
+                                hasEyeOverlay
+                                  ? 'bg-[#38bdf8]/20 text-[#67e8f9]'
+                                  : 'bg-white/6 text-zinc-500 hover:text-zinc-300'
+                              }`}
+                            >
+                              Ojos
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
-                  </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </Card>
 
                 {/* Toggles individuales de reacciones automáticas */}
@@ -1512,220 +2506,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </Row>
                 </Card>
 
-                <Card title="Spotify Cuenta & Escritorio PC (Windows)">
+                <Card title="Spotify Desktop & Windows Media (SMTC)">
                   <p className="text-xs text-zinc-400">
-                    Inicia sesión con tu cuenta de Spotify para controlar y
-                    reproducir música desde el Notch, o sincroniza en tiempo real
-                    con Spotify Desktop de tu PC.
+                    Sincronización directa y automática con Spotify Desktop PC y
+                    Google Chrome mediante Windows Media (SMTC), sin necesidad de
+                    iniciar sesión ni credenciales externas.
                   </p>
 
-                  <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0d0f15] border border-white/8 px-3 py-2">
-                    <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#0d0f15] border border-white/8 px-3 py-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          smtcSpotifyActive ? 'bg-[#1db954]' : 'bg-zinc-600'
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          smtcSpotifyActive
+                            ? 'bg-[#1db954] shadow-[0_0_8px_#1db954]'
+                            : 'bg-[#1db954]/85'
                         }`}
                       />
-                      <Laptop className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
-                      <span className="text-[11px] text-zinc-300 truncate">
-                        {smtcSpotifyActive
-                          ? 'Spotify Desktop PC detectado en vivo (Windows SMTC)'
-                          : 'Spotify Desktop PC listo para sincronizar en tu escritorio'}
-                      </span>
+                      <Laptop className="w-4 h-4 text-zinc-200 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white">
+                          Spotify Desktop PC · Sincronización activa
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          Lectura en vivo de Spotify y Google Chrome vía Windows SMTC
+                        </div>
+                      </div>
                     </div>
                     {spotifyDeviceName && (
-                      <span className="text-[10px] font-semibold text-[#1db954] shrink-0">
+                      <span className="text-[10.5px] font-semibold text-[#1db954] shrink-0 whitespace-nowrap">
                         {spotifyDeviceName}
                       </span>
                     )}
                   </div>
 
-                  {spotifyConnectedState ? (
-                    <div className="space-y-3 pt-1">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          {spotifyUser?.imageUrl && (
-                            <img
-                              src={spotifyUser.imageUrl}
-                              alt={spotifyUser.display_name}
-                              className="w-8 h-8 rounded-full object-cover"
-                            />
-                          )}
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-white truncate">
-                              {spotifyUser?.display_name || 'Cuenta Spotify'}
-                            </div>
-                            <div className="text-[11px] text-[#1db954]">
-                              {spotifySdkReady
-                                ? 'Reproductor interno AENZORIA activo'
-                                : spotifyPremiumRequired
-                                ? 'Conectado (Cuenta Free · sincronizado con Spotify Desktop)'
-                                : 'Cuenta Spotify conectada y sincronizada'}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setSpotifySyncMsg('');
-                              const handler =
-                                onSyncSpotifyDevice || transferSpotifyPlayback;
-                              const res = await handler('desktop').catch(
-                                () => ({
-                                  ok: false,
-                                  message: 'No se pudo sincronizar con PC.',
-                                })
-                              );
-                              setSpotifySyncMsg(res.message);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 text-xs font-medium text-white cursor-pointer"
-                          >
-                            <Laptop className="w-3 h-3 text-[#1db954]" />
-                            Sincronizar PC
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openSpotifyApp('spotify:')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1db954]/18 hover:bg-[#1db954]/28 text-xs font-medium text-[#1db954] cursor-pointer"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            Abrir Spotify
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              disconnectSpotify();
-                              setSpotifyUser(null);
-                              setSpotifySyncMsg('');
-                              onSpotifyConnected?.();
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-white/8 hover:bg-red-500/20 text-xs text-zinc-200 hover:text-red-300 cursor-pointer"
-                          >
-                            Desconectar
-                          </button>
-                        </div>
-                      </div>
-                      {spotifySyncMsg && (
-                        <div className="text-[11px] text-[#1db954]">
-                          {spotifySyncMsg}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="space-y-3 pt-1">
-                      <Row label="Spotify Client ID (PKCE)">
-                        <input
-                          type="text"
-                          value={config.spotify_client_id || ''}
-                          onChange={(e) =>
-                            patch({ spotify_client_id: e.target.value.trim() })
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={spotifySyncing}
+                      onClick={async () => {
+                        setSpotifySyncing(true);
+                        setSpotifySyncMsg('');
+                        try {
+                          await window.aenzoriaElectron
+                            ?.smtcControl?.('refresh')
+                            .catch(() => {});
+                          await window.aenzoriaElectron
+                            ?.refreshSystemState?.(false)
+                            .catch(() => {});
+                          if (onSyncSpotifyDevice) {
+                            const res = await onSyncSpotifyDevice('desktop').catch(
+                              () => null
+                            );
+                            setSpotifySyncMsg(
+                              res?.message ||
+                                'Spotify Desktop PC · Sincronización activa'
+                            );
+                          } else {
+                            setSpotifySyncMsg(
+                              'Spotify Desktop PC · Sincronización activa'
+                            );
                           }
-                          placeholder="Pega tu Client ID de Spotify Developer"
-                          className="bg-[#1b1c24] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white w-56 focus:outline-none focus:border-[#1db954]"
-                        />
-                      </Row>
+                        } finally {
+                          setSpotifySyncing(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-xs font-medium text-white cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-[#1db954] ${
+                          spotifySyncing ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>Sincronizar PC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openSpotifyApp('spotify:')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1db954] hover:bg-[#1ed760] text-black text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Abrir Spotify</span>
+                    </button>
+                  </div>
 
-                      <div className="rounded-lg bg-[#0b0c11] border border-white/8 p-2.5 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] text-zinc-400 font-medium">
-                            Redirect URIs para Spotify Developer Dashboard:
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openSpotifyApp(
-                                'https://developer.spotify.com/dashboard'
-                              )
-                            }
-                            className="inline-flex items-center gap-1 text-[10px] text-[#1db954] hover:underline cursor-pointer shrink-0"
-                          >
-                            <ExternalLink className="w-2.5 h-2.5" />
-                            Abrir Spotify Developer
-                          </button>
-                        </div>
-                        {[
-                          getSpotifyRedirectUri(),
-                          ...(window.aenzoriaElectron?.isElectron
-                            ? []
-                            : ['http://127.0.0.1:43821/auth/spotify/callback']),
-                        ].map((uri) => (
-                          <div
-                            key={uri}
-                            className="flex items-center justify-between gap-2 bg-[#15161f] rounded px-2 py-1"
-                          >
-                            <code className="text-[10px] text-zinc-300 truncate font-mono">
-                              {uri}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => copyRedirectUri(uri)}
-                              className="inline-flex items-center gap-1 text-[10px] text-zinc-300 hover:text-white cursor-pointer shrink-0"
-                            >
-                              {copiedUri === uri ? (
-                                <>
-                                  <Check className="w-3 h-3 text-[#1db954]" />
-                                  Copiado
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  Copiar
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-
-                      {spotifyError && (
-                        <div className="rounded-lg bg-amber-500/15 border border-amber-400/35 px-3 py-2 text-xs text-amber-200 leading-relaxed">
-                          {spotifyError}
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openSpotifyApp('spotify:')}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/16 text-xs text-zinc-100 cursor-pointer"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          Abrir Spotify PC
-                        </button>
-                        <button
-                          type="button"
-                          disabled={spotifyBusy}
-                          onClick={async () => {
-                            setSpotifyError('');
-                            const rawId = (config.spotify_client_id || '').trim();
-                            if (rawId && !isValidSpotifyClientId(rawId)) {
-                              setSpotifyError(
-                                'El Client ID ingresado no es válido. Copia el Client ID de tu app en Spotify Developer Dashboard.'
-                              );
-                              return;
-                            }
-                            setSpotifyBusy(true);
-                            try {
-                              const profile = await connectSpotify(rawId || undefined);
-                              setSpotifyUser(profile);
-                              onSpotifyConnected?.();
-                            } catch (err) {
-                              setSpotifyError(
-                                err instanceof Error
-                                  ? err.message
-                                  : 'Debes ingresar tu Client ID de Spotify Developer antes de conectar.'
-                              );
-                            } finally {
-                              setSpotifyBusy(false);
-                            }
-                          }}
-                          className="px-3.5 py-2 rounded-xl bg-[#1db954] hover:bg-[#1ed760] text-black text-xs font-bold cursor-pointer disabled:opacity-50"
-                        >
-                          {spotifyBusy
-                            ? 'Conectando'
-                            : 'Conectar Spotify'}
-                        </button>
-                      </div>
+                  {spotifySyncMsg && (
+                    <div className="rounded-lg px-2.5 py-1.5 text-[11px] leading-snug bg-[#1db954]/12 border border-[#1db954]/30 text-[#86efac]">
+                      {spotifySyncMsg}
                     </div>
                   )}
                 </Card>
@@ -1760,7 +2626,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div className="text-white font-semibold mb-1">
                         Calendar & Tasks
                       </div>
-                      November 2026
+                      {new Date()
+                        .toLocaleDateString('es-CL', {
+                          month: 'long',
+                          year: 'numeric',
+                        })
+                        .replace(/^./, (c) => c.toUpperCase())}
                     </div>
                   </div>
                   <ToggleRow
@@ -1892,13 +2763,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {/* 8. ASK AENZORIA (IA & Google OAuth) */}
             {section === 'ask' && (
               <div className="space-y-4">
-                <Card title="Gemini AI & Personalidad">
-                  <Row label="Motor de IA (Gemini)">
+                <Card title="Gemini API Key y Modelo">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
                     <div className="flex items-center gap-2 text-xs">
                       <span
-                        className={`w-2 h-2 rounded-full ${
+                        className={`w-2.5 h-2.5 rounded-full ${
                           aiConfigured === true
-                            ? 'bg-[#22c55e]'
+                            ? 'bg-[#22c55e] shadow-[0_0_8px_rgba(34,197,94,0.65)]'
                             : aiConfigured === false
                             ? 'bg-[#f5a623]'
                             : 'bg-zinc-500'
@@ -1907,17 +2778,146 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span
                         className={
                           aiConfigured === true
-                            ? 'text-[#22c55e] font-medium'
-                            : 'text-zinc-300'
+                            ? 'text-[#22c55e] font-semibold'
+                            : 'text-zinc-300 font-medium'
                         }
                       >
                         {aiConfigured === true
-                          ? 'Gemini IA activo (Streaming rápido)'
+                          ? 'Conectado correctamente'
                           : aiConfigured === false
-                          ? 'Gestionado en Settings > Secrets'
-                          : 'Verificando'}
+                          ? 'Sin API Key configurada'
+                          : 'Verificando conexión...'}
                       </span>
                     </div>
+                    {aiMaskedKey && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/6 border border-white/10 text-[11px] font-mono-tabular text-zinc-300">
+                        <KeyRound className="w-3 h-3 text-violet-400" />
+                        {aiMaskedKey}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-medium text-zinc-300 block">
+                      API Key de Google Gemini
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <input
+                          type={showGeminiKey ? 'text' : 'password'}
+                          value={geminiKeyInput}
+                          onChange={(e) => handleGeminiInputChange(e.target.value)}
+                          onPaste={(e) => {
+                            const pasted = e.clipboardData?.getData('text')?.trim();
+                            if (pasted) {
+                              e.preventDefault();
+                              if (geminiSaveDebounceRef.current) {
+                                window.clearTimeout(geminiSaveDebounceRef.current);
+                                geminiSaveDebounceRef.current = null;
+                              }
+                              setGeminiKeyInput(pasted);
+                              void persistGeminiConfig(pasted, aiModel, true);
+                            }
+                          }}
+                          placeholder="AIzaSy..."
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="w-full bg-[#1b1c24] border border-white/12 focus:border-violet-400/60 outline-none rounded-xl pl-3 pr-9 py-2 text-xs text-white font-mono-tabular placeholder:text-zinc-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowGeminiKey((v) => !v)}
+                          aria-label={showGeminiKey ? 'Ocultar API Key' : 'Mostrar API Key'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer p-0.5"
+                        >
+                          {showGeminiKey ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handlePasteGeminiKey}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-zinc-100 cursor-pointer shrink-0"
+                      >
+                        <Clipboard className="w-3.5 h-3.5" />
+                        Pegar
+                      </button>
+                    </div>
+                  </div>
+
+                  <Row label="Modelo de Gemini">
+                    <select
+                      value={aiModel}
+                      onChange={(e) => {
+                        const nextModel = e.target.value;
+                        setAiModel(nextModel);
+                        void persistGeminiConfig(geminiKeyInput, nextModel, false);
+                      }}
+                      className="bg-[#1b1c24] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white"
+                    >
+                      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Recomendado)</option>
+                      <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                      <option value="gemini-3-flash-preview">gemini-3-flash-preview</option>
+                    </select>
+                  </Row>
+
+                  <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>
+                        {aiEncryptionAvailable
+                          ? 'Guardado cifrado en %APPDATA%\\AENZORIA\\config.json + localStorage'
+                          : 'Guardado persistente en %APPDATA%\\AENZORIA\\config.json + localStorage'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {(aiSource === 'userData' || Boolean(geminiKeyInput)) && (
+                        <button
+                          type="button"
+                          onClick={handleClearGeminiKey}
+                          className="px-3 py-1.5 rounded-xl bg-white/6 hover:bg-red-500/20 border border-white/10 text-xs text-zinc-300 hover:text-red-300 cursor-pointer"
+                        >
+                          Borrar clave
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={testingAiKey}
+                        onClick={handleTestAndSaveGeminiKey}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7c5cff] hover:bg-[#8d70ff] disabled:opacity-60 text-xs font-semibold text-white cursor-pointer shadow-[0_6px_18px_rgba(124,92,255,0.35)]"
+                      >
+                        {testingAiKey ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        {testingAiKey ? 'Probando conexión...' : 'Probar y Guardar API Key'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {aiTestMsg && (
+                    <div
+                      className={`rounded-xl px-3 py-2 text-xs border flex items-center gap-2 ${
+                        aiTestMsg.ok
+                          ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                          : 'bg-red-500/12 border-red-500/35 text-red-300'
+                      }`}
+                    >
+                      {aiTestMsg.ok && <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />}
+                      <span>{aiTestMsg.text}</span>
+                    </div>
+                  )}
+                </Card>
+
+                <Card title="Personalidad y Voz">
+                  <Row label="Motor activo">
+                    <span className="text-xs font-mono-tabular text-violet-300">
+                      {aiModel}
+                    </span>
                   </Row>
                   <Row label="Personalidad">
                     <select
@@ -1944,6 +2944,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     checked={config.speak}
                     onChange={(v) => patch({ speak: v })}
                   />
+                  <Row label="Voz neuronal femenina">
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={config.voice_id || 'es-CL-CatalinaNeural'}
+                        onChange={(e) =>
+                          patch({ voice_id: e.target.value as NeuralVoiceId })
+                        }
+                        className="bg-[#1b1c24] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                      >
+                        {NEURAL_VOICE_OPTIONS.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          stopActiveSpeech();
+                          speakNaturalVoice({
+                            text: 'Hola, soy Aenzoria. Así suena mi voz natural.',
+                            voice: config.voice_id || 'es-CL-CatalinaNeural',
+                          }).catch(() => {});
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-[11px] text-white cursor-pointer shrink-0"
+                      >
+                        Probar voz
+                      </button>
+                    </div>
+                  </Row>
                   <div className="space-y-1 pt-1">
                     <label className="text-xs text-zinc-300">
                       Instrucciones adicionales
@@ -1996,6 +3026,140 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <GoogleSignInButton onClick={onGoogleLogin} />
                     </div>
                   )}
+
+                  {googleAuthError && (
+                    <div className="mt-2.5 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-2 text-[11px] text-red-300 leading-relaxed">
+                      {googleAuthError}
+                    </div>
+                  )}
+
+                  <div className="mt-3 pt-2.5 border-t border-white/8">
+                    <button
+                      type="button"
+                      onClick={() => setGoogleOAuthConfigOpen((v) => !v)}
+                      className="w-full flex items-center justify-between text-left text-[11px] font-medium text-zinc-300 hover:text-white cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-zinc-400" />
+                        <span>
+                          Configuración OAuth de escritorio (opcional · Client ID y URL)
+                        </span>
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+                          googleOAuthConfigOpen || Boolean(googleAuthError)
+                            ? 'rotate-180'
+                            : ''
+                        }`}
+                      />
+                    </button>
+
+                    {(googleOAuthConfigOpen || Boolean(googleAuthError)) && (
+                      <div className="mt-2.5 space-y-2.5 rounded-xl bg-[#13141c] border border-white/10 p-3">
+                        <div className="space-y-1">
+                          <div className="text-[10.5px] font-medium text-zinc-300">
+                            URL de redirección exacta (Loopback PKCE)
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              readOnly
+                              value={ELECTRON_GOOGLE_REDIRECT_URI}
+                              className="flex-1 bg-[#0b0c12] border border-white/10 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 select-all"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard
+                                  ?.writeText(ELECTRON_GOOGLE_REDIRECT_URI)
+                                  .catch(() => {});
+                                setGoogleCopiedUri(true);
+                                window.setTimeout(
+                                  () => setGoogleCopiedUri(false),
+                                  1800
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-[11px] text-white cursor-pointer shrink-0"
+                            >
+                              {googleCopiedUri ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  Copiado
+                                </>
+                              ) : (
+                                <>
+                                  <Clipboard className="w-3 h-3" />
+                                  Copiar
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block text-[10.5px] font-medium text-zinc-300">
+                            Google OAuth Client ID propio (tipo Aplicación de escritorio)
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={googleClientIdInput}
+                              onChange={(e) => {
+                                setGoogleClientIdInput(e.target.value);
+                                setGoogleClientSavedMsg(null);
+                              }}
+                              placeholder="1234567890-xxxx.apps.googleusercontent.com"
+                              className="flex-1 bg-[#0b0c12] border border-white/10 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-white placeholder:text-zinc-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const saved = setStoredGoogleClientId(
+                                  googleClientIdInput
+                                );
+                                setGoogleClientIdInput(saved);
+                                setGoogleClientSavedMsg(
+                                  saved
+                                    ? 'Client ID guardado.'
+                                    : 'Client ID personalizado eliminado.'
+                                );
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#3b82f6] hover:bg-[#2563eb] text-[11px] font-medium text-white cursor-pointer shrink-0"
+                            >
+                              Guardar
+                            </button>
+                            {googleClientIdInput && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStoredGoogleClientId('');
+                                  setGoogleClientIdInput('');
+                                  setGoogleClientSavedMsg('Client ID restablecido.');
+                                }}
+                                title="Limpiar Client ID"
+                                className="p-1.5 rounded-lg bg-white/8 hover:bg-red-500/20 text-zinc-300 hover:text-red-300 cursor-pointer shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          {googleClientSavedMsg && (
+                            <p className="text-[10.5px] text-emerald-400">
+                              {googleClientSavedMsg}
+                            </p>
+                          )}
+                          <p className="text-[10px] text-zinc-400 leading-relaxed">
+                            En Google Cloud Console crea un ID de cliente OAuth de tipo{' '}
+                            <span className="text-zinc-200 font-medium">
+                              Aplicación de escritorio
+                            </span>{' '}
+                            (Desktop App + PKCE) o autoriza la URL exacta de arriba para
+                            evitar <span className="font-mono">redirect_uri_mismatch</span>.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </Card>
               </div>
             )}
@@ -2215,25 +3379,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     label="Volume"
                     checked={config.hud_volume}
                     onChange={(v) => patch({ hud_volume: v })}
-                    onTest={() => onTestHud('Volume · 75%', 75, config.accent)}
+                    onTest={() => onTestHud('Volumen', 75, '#ffffff', 'volume')}
                   />
                   <HudToggleRow
                     label="Brightness"
                     checked={config.hud_brightness}
                     onChange={(v) => patch({ hud_brightness: v })}
-                    onTest={() => onTestHud('Brightness · 85%', 85, '#f5a623')}
+                    onTest={() => onTestHud('Brillo', 85, '#ffffff', 'brightness')}
                   />
                   <HudToggleRow
                     label="Caps Lock"
                     checked={config.hud_capslock}
                     onChange={(v) => patch({ hud_capslock: v })}
-                    onTest={() => onTestHud('Caps Lock ON', undefined, '#7c5cff')}
+                    onTest={() => onTestHud('Caps Lock ON', undefined, '#7c5cff', 'info')}
                   />
                   <HudToggleRow
                     label="Input language"
                     checked={config.hud_input_lang}
                     onChange={(v) => patch({ hud_input_lang: v })}
-                    onTest={() => onTestHud('Input · ES (Chile)', undefined, '#3b82f6')}
+                    onTest={() => onTestHud('Input · ES (Chile)', undefined, '#3b82f6', 'info')}
                   />
                 </Card>
 
@@ -2242,25 +3406,201 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     label="Battery"
                     checked={config.hud_battery}
                     onChange={(v) => patch({ hud_battery: v })}
-                    onTest={() => onTestHud('Battery · 92% Charging', 92, '#34c759')}
+                    onTest={() =>
+                      onTestHud('Cargando · 92%', 92, '#10b981', 'battery', {
+                        charging: true,
+                        secondaryColor: '#22d3ee',
+                        glowColor: 'rgba(34, 211, 238, 0.45)',
+                      })
+                    }
                   />
                   <HudToggleRow
                     label="Wi-Fi"
                     checked={config.hud_wifi}
                     onChange={(v) => patch({ hud_wifi: v })}
-                    onTest={() => onTestHud('Wi-Fi Connected', undefined, '#2f9bff')}
+                    onTest={() => onTestHud('Wi-Fi Connected', undefined, '#2f9bff', 'wifi')}
                   />
                   <HudToggleRow
                     label="Bluetooth headset"
                     checked={config.hud_bluetooth}
                     onChange={(v) => patch({ hud_bluetooth: v })}
-                    onTest={() => onTestHud('Headset Connected · 80%', 80, '#8a6cf0')}
+                    onTest={() => onTestHud('Headset Connected · 80%', 80, '#8a6cf0', 'bluetooth')}
                   />
                 </Card>
               </div>
             )}
 
-            {/* 14. ABOUT */}
+            {/* 14. ACTUALIZACIONES */}
+            {section === 'updates' && (
+              <div className="space-y-4">
+                <Card title="Actualizaciones automáticas">
+                  <div className="flex items-center justify-between gap-4 flex-wrap">
+                    <div>
+                      <div className="text-xs text-zinc-400">Versión instalada</div>
+                      <div className="text-lg font-display font-bold text-white font-mono-tabular">
+                        v{updaterState.currentVersion || '1.5.2'}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[11px] text-zinc-400">Canal oficial</div>
+                      <div className="text-xs font-medium text-emerald-400">
+                        github.com/Crt2026/AENZORIA
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-[#10111a] border border-white/10 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs font-medium text-zinc-200">
+                        {updaterState.status === 'checking' && 'Buscando actualizaciones en GitHub...'}
+                        {updaterState.status === 'available' &&
+                          `Nueva versión disponible: v${updaterState.availableVersion}`}
+                        {updaterState.status === 'not-available' &&
+                          'Ya tienes la última versión instalada.'}
+                        {updaterState.status === 'downloading' &&
+                          `Descargando actualización (${updaterState.progress}%)...`}
+                        {updaterState.status === 'downloaded' &&
+                          `Actualización lista para instalar${
+                            updaterState.availableVersion
+                              ? ` (v${updaterState.availableVersion})`
+                              : ''
+                          }`}
+                        {updaterState.status === 'idle' &&
+                          'Comprobación automática activada al iniciar AENZORIA.'}
+                        {updaterState.status === 'error' &&
+                          (updaterState.error || 'No se pudo comprobar actualizaciones.')}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide ${
+                          updaterState.status === 'downloaded' ||
+                          updaterState.status === 'available'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : updaterState.status === 'downloading' ||
+                              updaterState.status === 'checking'
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : updaterState.status === 'error'
+                            ? 'bg-red-500/20 text-red-300'
+                            : 'bg-white/10 text-zinc-300'
+                        }`}
+                      >
+                        {updaterState.status === 'not-available'
+                          ? 'Al día'
+                          : updaterState.status === 'checking'
+                          ? 'Buscando'
+                          : updaterState.status === 'available'
+                          ? 'Disponible'
+                          : updaterState.status === 'downloading'
+                          ? `${updaterState.progress}%`
+                          : updaterState.status === 'downloaded'
+                          ? 'Lista'
+                          : updaterState.status === 'error'
+                          ? 'Aviso'
+                          : 'Lista'}
+                      </span>
+                    </div>
+
+                    {(updaterState.status === 'downloading' ||
+                      updaterState.status === 'downloaded') && (
+                      <div className="space-y-1.5">
+                        <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-400 transition-all duration-200"
+                            style={{
+                              width: `${Math.max(0, Math.min(100, updaterState.progress || 0))}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-zinc-400 font-mono-tabular">
+                          <span>{updaterState.assetName || 'Paquete de actualización'}</span>
+                          <span>
+                            {updaterState.total && updaterState.total > 0
+                              ? `${((updaterState.transferred || 0) / (1024 * 1024)).toFixed(1)} / ${(
+                                  updaterState.total /
+                                  (1024 * 1024)
+                                ).toFixed(1)} MB`
+                              : `${updaterState.progress || 0}%`}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {updaterState.releaseNotes && (
+                      <p className="text-[11px] text-zinc-400 whitespace-pre-line line-clamp-4 pt-1 border-t border-white/8">
+                        {updaterState.releaseNotes}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2.5 flex-wrap pt-1">
+                    <button
+                      type="button"
+                      disabled={
+                        updaterState.status === 'checking' ||
+                        updaterState.status === 'downloading'
+                      }
+                      onClick={handleCheckUpdates}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/16 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          updaterState.status === 'checking' ? 'animate-spin' : ''
+                        }`}
+                      />
+                      Buscar actualizaciones ahora
+                    </button>
+
+                    {updaterState.status === 'available' &&
+                      window.aenzoriaElectron?.downloadUpdate && (
+                        <button
+                          type="button"
+                          onClick={handleDownloadUpdate}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-xs font-semibold text-slate-950 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Descargar actualización
+                        </button>
+                      )}
+
+                    {updaterState.status === 'downloaded' &&
+                      window.aenzoriaElectron?.installUpdateAndRestart && (
+                        <button
+                          type="button"
+                          disabled={installingUpdate}
+                          onClick={handleInstallAndRestart}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-xs font-semibold text-slate-950 cursor-pointer shadow-[0_6px_18px_rgba(16,185,129,0.35)]"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {installingUpdate
+                            ? 'Reiniciando para instalar...'
+                            : 'Instalar actualización y reiniciar'}
+                        </button>
+                      )}
+
+                    {window.aenzoriaElectron?.pickLocalUpdatePackage && (
+                      <button
+                        type="button"
+                        onClick={handlePickLocalUpdate}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-xs font-medium text-zinc-200 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        Cargar paquete (.exe / .zip)
+                      </button>
+                    )}
+                  </div>
+                </Card>
+
+                <Card title="Conservación de datos">
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    Al actualizar mediante el instalador oficial de Windows o paquete local,
+                    tus configuraciones, API Key de Gemini cifrada, tareas y estado de
+                    mascota guardados en <span className="font-mono-tabular text-zinc-100">userData</span> se
+                    mantienen intactos.
+                  </p>
+                </Card>
+              </div>
+            )}
+
+            {/* 15. ABOUT */}
             {section === 'about' && (
               <div className="flex flex-col items-center text-center py-6 space-y-4">
                 <img
@@ -2407,7 +3747,7 @@ const Switch: React.FC<{
   checked: boolean;
   color?: string;
   onChange: (v: boolean) => void;
-}> = ({ checked, color = '#7c5cff', onChange }) => {
+}> = ({ checked, color = '#34c759', onChange }) => {
   const [stretching, setStretching] = useState(false);
 
   const handleToggle = () => {
@@ -2424,7 +3764,7 @@ const Switch: React.FC<{
       onClick={handleToggle}
       className="w-10 h-5.5 rounded-full p-0.5 transition-colors duration-200 cursor-pointer shrink-0 active:scale-[0.94] flex items-center"
       style={{
-        backgroundColor: checked ? color : '#333442',
+        backgroundColor: checked ? color : '#44242a',
         justifyContent: checked ? 'flex-end' : 'flex-start',
       }}
     >

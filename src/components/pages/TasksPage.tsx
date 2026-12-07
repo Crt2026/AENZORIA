@@ -12,9 +12,11 @@ import {
 } from 'lucide-react';
 import { TaskItem } from '../../types/aenzoria';
 import { CalendarEventItem } from '../../services/googleWorkspace';
+import { formatLocalYmd, getEventLocalYmd } from '../../utils/clock';
 import { RingProgress } from '../RingProgress';
 
 interface TasksPageProps {
+  todayYmd?: string;
   tasks: TaskItem[];
   googleConnected: boolean;
   calendarEvents?: CalendarEventItem[];
@@ -28,6 +30,7 @@ interface TasksPageProps {
 }
 
 export const TasksPage: React.FC<TasksPageProps> = ({
+  todayYmd,
   tasks,
   googleConnected,
   calendarEvents = [],
@@ -47,37 +50,38 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 
   const doneCount = tasks.filter((t) => t.d).length;
   const pct = tasks.length > 0 ? doneCount / tasks.length : 0;
+  const activeTodayYmd = todayYmd || formatLocalYmd();
 
   const todayCalendar = useMemo(() => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth();
+    const [yStr, mStr, dStr] = activeTodayYmd.split('-');
+    const year = Number(yStr) || new Date().getFullYear();
+    const month = (Number(mStr) || 1) - 1;
+    const todayDate = Number(dStr) || new Date().getDate();
+    const nowLocal = new Date(year, month, todayDate);
     const firstDay = new Date(year, month, 1).getDay();
     const offset = firstDay === 0 ? 6 : firstDay - 1; // Monday first
     const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const todayDate = now.getDate();
-    const todayPrefix = `${year}-${String(month + 1).padStart(2, '0')}-${String(
-      todayDate
-    ).padStart(2, '0')}`;
     const eventDays = new Set<number>();
     calendarEvents.forEach((ev) => {
-      const d = new Date(ev.start);
-      if (d.getFullYear() === year && d.getMonth() === month) {
-        eventDays.add(d.getDate());
+      const localYmd = getEventLocalYmd(ev.start);
+      if (!localYmd) return;
+      const [ey, em, ed] = localYmd.split('-').map(Number);
+      if (ey === year && (em || 1) - 1 === month && ed) {
+        eventDays.add(ed);
       }
     });
-    const todayEvents = calendarEvents.filter((ev) =>
-      ev.start.startsWith(todayPrefix)
+    const todayEvents = calendarEvents.filter(
+      (ev) => getEventLocalYmd(ev.start) === activeTodayYmd
     );
     return {
-      monthLabel: now.toLocaleDateString('es-CL', { month: 'short' }),
+      monthLabel: nowLocal.toLocaleDateString('es-CL', { month: 'short' }),
       offset,
       daysInMonth,
       todayDate,
       eventDays,
       todayEvents,
     };
-  }, [calendarEvents]);
+  }, [activeTodayYmd, calendarEvents]);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();

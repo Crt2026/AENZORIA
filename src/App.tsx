@@ -1,15 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Battery,
+  BatteryCharging,
+  Bluetooth,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Mic,
+  Music2,
   Pin,
   PinOff,
   RotateCcw,
   ScanText,
+  Sun,
+  Volume1,
+  Volume2,
+  VolumeX,
+  Wifi,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { AenzoriaMascot } from './components/AenzoriaMascot';
+import { AudioVisualizer } from './components/AudioVisualizer';
+import { BatteryRing } from './components/BatteryRing';
 import {
   ConfirmWorkspaceModal,
   PendingWorkspaceAction,
@@ -18,7 +31,12 @@ import { DownloadSection } from './components/DownloadSection';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { OcrCaptureModal } from './components/OcrCaptureModal';
 import { RingProgress } from './components/RingProgress';
-import { PageIconSvg, SectionIconSvg } from './components/SectionIcons';
+import {
+  AppGlyphSvg,
+  AppIconSquircle,
+  DOCK_ACCENT_COLORS,
+  DockGlyphSvg,
+} from './components/AppIcons';
 import { SettingsModal, SettingsSectionKey } from './components/SettingsModal';
 import { ChatPage, PendingAttachment } from './components/pages/ChatPage';
 import { MusicPage } from './components/pages/MusicPage';
@@ -32,6 +50,10 @@ import { WidgetsPage } from './components/pages/WidgetsPage';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useLyricsSync } from './hooks/useLyricsSync';
 import { DominantColors, extractDominantColors } from './utils/colorExtract';
+import {
+  formatSystemClock,
+  useSystemClock,
+} from './utils/clock';
 import {
   CalendarEventItem,
   GmailSummary,
@@ -53,7 +75,12 @@ import {
   ShelfItem,
   TaskItem,
 } from './types/aenzoria';
-import { SystemAudioState, SystemHardwareState } from './types/electron';
+import {
+  PowerBatteryInfo,
+  SystemAudioState,
+  SystemHardwareState,
+} from './types/electron';
+import { getBatteryVisualMeta } from './utils/battery';
 import {
   fetchServerConfig,
   loadChatHistory,
@@ -65,29 +92,46 @@ import {
   saveConfig,
   todayKey,
 } from './utils/storage';
+import { speakNaturalVoice, stopActiveSpeech } from './utils/tts';
+
+type HudKind =
+  | 'volume'
+  | 'mute'
+  | 'brightness'
+  | 'battery'
+  | 'wifi'
+  | 'bluetooth'
+  | 'info';
 
 interface HudState {
   text: string;
   value?: number;
   color?: string;
+  kind?: HudKind;
+  batteryCharging?: boolean;
+  batterySecondaryColor?: string;
+  batteryGlowColor?: string;
 }
 
-function nowClock(): string {
-  return new Date().toLocaleTimeString('es-CL', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-}
-
-function nowDateLabel(): string {
-  const s = new Date().toLocaleDateString('es-CL', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-  return s.charAt(0).toUpperCase() + s.slice(1);
+function isTextEditableElement(target: EventTarget | null): target is HTMLElement {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  if (tag === 'INPUT') {
+    const type = ((target as HTMLInputElement).type || 'text').toLowerCase();
+    return ![
+      'range',
+      'checkbox',
+      'radio',
+      'button',
+      'submit',
+      'reset',
+      'file',
+      'color',
+    ].includes(type);
+  }
+  return false;
 }
 
 export default function App() {
@@ -98,33 +142,58 @@ export default function App() {
   const [expanded, setExpanded] = useState(() => !isElectron);
   const [pinnedOpen, setPinnedOpen] = useState(() => !isElectron);
   const [notchHovered, setNotchHovered] = useState(false);
+  const [textInputFocused, setTextInputFocused] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSectionKey>('general');
   const [trayMenuOpen, setTrayMenuOpen] = useState(false);
+  const [pageSlideDir, setPageSlideDir] = useState<1 | -1>(1);
+  const [hoveredDockId, setHoveredDockId] = useState<PageId | 'settings' | null>(
+    null
+  );
 
-  const [clock, setClock] = useState(nowClock);
-  const [dateLabel, setDateLabel] = useState(nowDateLabel);
+  const {
+    now: systemNow,
+    clock,
+    clock24,
+    dateLabel,
+    ymd: systemYmd,
+    resyncNow: resyncClock,
+  } = useSystemClock();
   const [batteryPct, setBatteryPct] = useState<number | null>(null);
+  const [batteryState, setBatteryState] = useState<PowerBatteryInfo | null>(null);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
   const [nativeBoundsExpanded, setNativeBoundsExpanded] = useState(
     () => !isElectron
   );
+  const [isMorphing, setIsMorphing] = useState(false);
   const collapseBoundsTimerRef = useRef<number | null>(null);
-  const [tabDirection, setTabDirection] = useState<1 | -1>(1);
-  const prevPageIdxRef = useRef(0);
+  const openRafRef = useRef<number | null>(null);
 
   // Mascot state
   const [mascotState, setMascotState] = useState<'idle' | 'think' | 'talk'>(
     'idle'
   );
   const [mascotSleeping, setMascotSleeping] = useState(false);
+  const mascotSleepingRef = useRef(false);
+  mascotSleepingRef.current = mascotSleeping;
   const [mascotBurstPose, setMascotBurstPose] = useState<string | null>(null);
+  const [spontaneousIdlePose, setSpontaneousIdlePose] = useState<string | null>(
+    null
+  );
+  const [translateActive, setTranslateActive] = useState(false);
+  const [chatReadingExpanded, setChatReadingExpanded] = useState(false);
+  const [weatherMood, setWeatherMood] = useState<{ temp?: number; code?: number }>({});
+  const [browserOnline, setBrowserOnline] = useState<boolean>(
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
   const burstTimerRef = useRef<number | null>(null);
   const hoverPoseAltRef = useRef(0);
   const petPoseAltRef = useRef(0);
+  const happyPoseAltRef = useRef(0);
+  const tabSwitchTimestampsRef = useRef<number[]>([]);
   const lastActivityRef = useRef<number>(Date.now());
 
   // HUD popup
@@ -161,6 +230,7 @@ export default function App() {
   // Google Workspace Auth & Data
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [googleTokenActive, setGoogleTokenActive] = useState(false);
+  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
   const [gmailMessages, setGmailMessages] = useState<GmailSummary[]>([]);
   const [pendingWorkspaceAction, setPendingWorkspaceAction] =
@@ -176,12 +246,13 @@ export default function App() {
         id: 'welcome-1',
         role: 'assistant',
         text: `Hola, soy ${config.name}. Pasa el mouse por el notch, arrastra archivos aquí o escríbeme lo que necesites.`,
-        ts: nowClock(),
+        ts: formatSystemClock(),
       },
     ];
   });
   const [typingText, setTypingText] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -201,7 +272,10 @@ export default function App() {
   });
   const [spotifyAuthBusy, setSpotifyAuthBusy] = useState(false);
   const [spotifyNotice, setSpotifyNotice] = useState<string | null>(null);
-  const dockHoverTimerRef = useRef<number | null>(null);
+  const [spotifySuccessBanner, setSpotifySuccessBanner] = useState<string | null>(
+    null
+  );
+  const spotifyBannerTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -213,20 +287,94 @@ export default function App() {
     };
   }, [player.track?.artworkUrl]);
 
+  const [compactMusicGrace, setCompactMusicGrace] = useState(false);
+  const compactMusicGraceTimerRef = useRef<number | null>(null);
+  const prevPlayingCompactRef = useRef(false);
+
+  useEffect(() => {
+    if (player.playing) {
+      prevPlayingCompactRef.current = true;
+      setCompactMusicGrace(true);
+      if (compactMusicGraceTimerRef.current) {
+        window.clearTimeout(compactMusicGraceTimerRef.current);
+        compactMusicGraceTimerRef.current = null;
+      }
+    } else if (prevPlayingCompactRef.current) {
+      prevPlayingCompactRef.current = false;
+      if (player.track?.title) {
+        setCompactMusicGrace(true);
+        if (compactMusicGraceTimerRef.current) {
+          window.clearTimeout(compactMusicGraceTimerRef.current);
+        }
+        compactMusicGraceTimerRef.current = window.setTimeout(() => {
+          compactMusicGraceTimerRef.current = null;
+          setCompactMusicGrace(false);
+        }, 15000);
+      } else {
+        setCompactMusicGrace(false);
+      }
+    }
+    return () => {
+      if (!player.track?.title && compactMusicGraceTimerRef.current) {
+        window.clearTimeout(compactMusicGraceTimerRef.current);
+        compactMusicGraceTimerRef.current = null;
+      }
+    };
+  }, [player.playing, player.track?.title]);
+
+  const showCompactMusicPlayer = Boolean(
+    player.track?.title && (player.playing || compactMusicGrace)
+  );
+
+  // Live CSS custom properties synced with Settings > Appearance
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const rootStyle = document.documentElement.style;
+    const accent = config.accent || '#7c5cff';
+    const clampedOpacity = Math.max(75, Math.min(100, config.opacity ?? 100));
+    const radiusPx =
+      config.corner_roundness === 'compact'
+        ? '18px'
+        : config.corner_roundness === 'ultra'
+        ? '34px'
+        : '26px';
+    const adaptiveTint = player.track
+      ? ambientColors.primary || accent
+      : accent;
+
+    rootStyle.setProperty('--accent-color', accent);
+    rootStyle.setProperty('--notch-opacity', (clampedOpacity / 100).toFixed(2));
+    rootStyle.setProperty('--notch-radius', radiusPx);
+    rootStyle.setProperty(
+      '--notch-style',
+      (config.style || 'Classic').toLowerCase()
+    );
+    rootStyle.setProperty('--adaptive-tint', adaptiveTint);
+  }, [
+    ambientColors.primary,
+    config.accent,
+    config.corner_roundness,
+    config.opacity,
+    config.style,
+    player.track,
+  ]);
+
+  const autoScreenScale =
+    typeof window !== 'undefined' && (window.screen?.width || 1280) >= 2200
+      ? 1.08
+      : 1;
   const scaleFactor =
-    config.notch_scale === '115%'
+    config.notch_scale === '85%'
+      ? 0.85
+      : config.notch_scale === '115%'
       ? 1.1
       : config.notch_scale === '130%'
       ? 1.2
       : config.notch_scale === '150%'
       ? 1.3
+      : config.notch_scale === 'Auto'
+      ? autoScreenScale
       : 1;
-
-  const compactTargetWidth = Math.min(
-    Math.round(210 * scaleFactor),
-    Math.max(190, viewportWidth - 24)
-  );
-  const compactTargetHeight = Math.round(38 * scaleFactor);
 
   // Real Windows hardware & master audio state (event-driven from Electron bridge)
   const [systemAudio, setSystemAudio] = useState<SystemAudioState>({
@@ -235,36 +383,159 @@ export default function App() {
   });
   const [systemHardware, setSystemHardware] =
     useState<SystemHardwareState | null>(null);
+  const effectivePower = systemHardware?.power || batteryState;
+  const batteryMeta = useMemo(
+    () => getBatteryVisualMeta(effectivePower),
+    [effectivePower]
+  );
+  const isLowBatteryPowerSaver = Boolean(
+    effectivePower?.hasBattery && !batteryMeta.isPlugged && batteryMeta.percent <= 20
+  );
+  const visibilityMode = config.visibility_mode || 'maximized_safe';
+  const isFullscreenHidden = Boolean(
+    config.hide_fs &&
+      systemHardware?.chrome?.fullscreen &&
+      !settingsOpen &&
+      !ocrOpen &&
+      !pendingWorkspaceAction
+  );
+  const isDesktopHidden = Boolean(
+    visibilityMode === 'desktop_only' &&
+      systemHardware?.chrome &&
+      systemHardware.chrome.desktopFocused === false &&
+      !settingsOpen &&
+      !ocrOpen &&
+      !pendingWorkspaceAction
+  );
+  const effectiveNotchVisible =
+    notchVisible && !isFullscreenHidden && !isDesktopHidden;
+  const isFullscreenActive = Boolean(
+    systemHardware?.chrome?.fullscreen &&
+      !settingsOpen &&
+      !ocrOpen &&
+      !pendingWorkspaceAction
+  );
+  const isMaximizedOverlay = Boolean(
+    visibilityMode === 'maximized_safe' &&
+      systemHardware?.chrome?.maximized &&
+      !settingsOpen &&
+      !ocrOpen &&
+      !pendingWorkspaceAction
+  );
+  const isProtectedForeground = isFullscreenActive || isMaximizedOverlay;
+
+  const minimalCompact = config.minimal && !player.playing && !pomoRunning;
+  const compactBaseWidth = isProtectedForeground
+    ? 148
+    : minimalCompact
+    ? 124
+    : 214;
+  const compactTargetWidth = isElectron
+    ? Math.round(compactBaseWidth * scaleFactor)
+    : Math.min(
+        Math.round(compactBaseWidth * scaleFactor),
+        Math.max(
+          minimalCompact || isProtectedForeground ? 120 : 190,
+          viewportWidth - 24
+        )
+      );
+  const compactTargetHeight = Math.round(
+    (isProtectedForeground ? 34 : 42) * scaleFactor
+  );
+
   const hasAudioSnapRef = useRef(false);
   const prevAudioSnapRef = useRef<SystemAudioState | null>(null);
   const hasHwSnapRef = useRef(false);
   const prevHwSnapRef = useRef<SystemHardwareState | null>(null);
   const notchCardRef = useRef<HTMLDivElement | null>(null);
+  const isPointerInteractingRef = useRef(false);
+  const notchHoveredRef = useRef(false);
   const prevMuteVolumeRef = useRef<number>(75);
-  const speakFallbackTimerRef = useRef<number | null>(null);
+  const voiceRecAbortRef = useRef<(() => void) | null>(null);
   const lastWaterRemindRef = useRef<number>(0);
 
-  // Hover open/close timers
+  // Hover open/close timers & swipe/wheel navigation refs
   const hoverTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const suppressHoverOpenUntilRef = useRef<number>(0);
+  const pinnedOpenRef = useRef(pinnedOpen);
+  pinnedOpenRef.current = pinnedOpen;
+  const wheelNavCooldownRef = useRef<number>(0);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const updateConfig = useCallback((next: AenzoriaConfig) => {
-    setConfig(next);
-    saveConfig(next);
-  }, []);
+  const updateConfig = useCallback(
+    (next: AenzoriaConfig | ((prev: AenzoriaConfig) => AenzoriaConfig)) => {
+      setConfig((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        saveConfig(resolved);
+        return resolved;
+      });
+    },
+    []
+  );
 
-  // Hydrate from server config.json on mount
+  // Hydrate from server config.json and sync Gemini API Key (disk <-> localStorage) on mount
   useEffect(() => {
     fetchServerConfig().then((serverCfg) => {
       if (serverCfg) {
         setConfig(serverCfg);
       }
     });
-  }, []);
 
-  const touchActivity = useCallback(() => {
-    lastActivityRef.current = Date.now();
-    setMascotSleeping(false);
+    const bridge = window.aenzoriaElectron;
+    if (!bridge?.loadGeminiConfig) return;
+    bridge
+      .loadGeminiConfig()
+      .then((diskCfg) => {
+        const allowedModels = new Set([
+          'gemini-2.5-flash-lite',
+          'gemini-3-flash-preview',
+          'gemini-2.5-pro',
+        ]);
+        const normalizeModel = (m: string) => {
+          const c = (m || '').trim();
+          return allowedModels.has(c) ? c : 'gemini-2.5-flash-lite';
+        };
+        const diskKey = (diskCfg?.apiKey || '').trim();
+        const diskGoogleClientId = (diskCfg?.googleClientId || '').trim();
+        const diskModel = normalizeModel(diskCfg?.model || 'gemini-2.5-flash-lite');
+        let lsKey = '';
+        let lsModel = '';
+        let lsGoogleClientId = '';
+        try {
+          lsKey = (window.localStorage.getItem('aenzoria_gemini_api_key') || '').trim();
+          lsModel = (window.localStorage.getItem('aenzoria_gemini_model') || '').trim();
+          lsGoogleClientId = (window.localStorage.getItem('aenzoria_google_client_id') || '').trim();
+        } catch {
+          // ignore storage access issues
+        }
+        const resolvedModel = normalizeModel(diskModel || lsModel);
+        if (diskGoogleClientId) {
+          try {
+            window.localStorage.setItem('aenzoria_google_client_id', diskGoogleClientId);
+          } catch {
+            // ignore
+          }
+        } else if (lsGoogleClientId) {
+          bridge.saveGeminiConfig?.({ googleClientId: lsGoogleClientId }).catch(() => {});
+        }
+        if (diskKey) {
+          try {
+            window.localStorage.setItem('aenzoria_gemini_api_key', diskKey);
+            window.localStorage.setItem('aenzoria_gemini_model', resolvedModel);
+          } catch {
+            // ignore
+          }
+        } else if (lsKey) {
+          bridge
+            .saveGeminiConfig?.({
+              apiKey: lsKey,
+              model: resolvedModel,
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const triggerMascotBurst = useCallback((poseId: string, ms = 2400) => {
@@ -275,51 +546,216 @@ export default function App() {
     }, ms);
   }, []);
 
+  const touchActivity = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    setSpontaneousIdlePose(null);
+    if (mascotSleepingRef.current) {
+      mascotSleepingRef.current = false;
+      setMascotSleeping(false);
+      if (config.mascot_mode === 'auto' && config.mascot_react_sleep) {
+        triggerMascotBurst('stretch', 1700);
+      }
+    }
+  }, [config.mascot_mode, config.mascot_react_sleep, triggerMascotBurst]);
+
+  // Greet briefly with Saludando on startup when in Automatic mode
+  useEffect(() => {
+    if (config.mascot_mode === 'auto' && config.mascot_react_hover) {
+      triggerMascotBurst('wave', 2400);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    try {
+      const cached = window.localStorage.getItem('aenzoria_weather_cache');
+      if (cached) {
+        const parsed = JSON.parse(cached) as { temp?: number; code?: number };
+        setWeatherMood({ temp: parsed.temp, code: parsed.code });
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    const onWeatherUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<{ temp?: number; code?: number }>).detail;
+      if (detail) {
+        setWeatherMood({ temp: detail.temp, code: detail.code });
+      }
+    };
+    window.addEventListener('aenzoria-weather-update', onWeatherUpdate);
+
+    const fetchAmbientWeather = () => {
+      if (!config.widgets.weather) return;
+      const url =
+        typeof window !== 'undefined' && window.location.protocol === 'file:'
+          ? 'https://api.open-meteo.com/v1/forecast?latitude=-33.4489&longitude=-70.6693&current=temperature_2m,weather_code,wind_speed_10m&timezone=auto'
+          : '/api/weather';
+      fetch(url)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.current) {
+            const next = {
+              temp: Math.round(d.current.temperature_2m),
+              code: Number(d.current.weather_code ?? 0),
+              wind: Math.round(d.current.wind_speed_10m),
+              ts: Date.now(),
+            };
+            setWeatherMood({ temp: next.temp, code: next.code });
+            try {
+              window.localStorage.setItem('aenzoria_weather_cache', JSON.stringify(next));
+            } catch {
+              // ignore storage quota errors
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    fetchAmbientWeather();
+    const pollId = window.setInterval(fetchAmbientWeather, 25 * 60 * 1000);
+    return () => {
+      window.removeEventListener('aenzoria-weather-update', onWeatherUpdate);
+      window.clearInterval(pollId);
+    };
+  }, [config.widgets.weather]);
+
   const triggerHappy = useCallback(
     (ms = 2400) => {
-      triggerMascotBurst('heart', ms);
+      const isDec = new Date().getMonth() === 11;
+      const happyCycle = isDec
+        ? [
+            's6_christmas',
+            'celebrate_stars',
+            's3_crown_happy',
+            's5_emperor',
+            's6_superhero',
+            's6_king_cushion',
+          ]
+        : [
+            'celebrate_stars',
+            's3_crown_happy',
+            's5_emperor',
+            's6_superhero',
+            's6_king_cushion',
+            's4_bright_star',
+            's3_happy_hearts',
+          ];
+      const next = happyCycle[happyPoseAltRef.current % happyCycle.length];
+      happyPoseAltRef.current += 1;
+      triggerMascotBurst(next, ms);
     },
     [triggerMascotBurst]
   );
 
   const handlePetMascot = useCallback(() => {
     touchActivity();
-    const petCycle = ['heart', 'playful', 'surprised', 'wave'];
+    const petCycle = [
+      'heart',
+      'puppy_hearts',
+      'wink_heart',
+      'starhug',
+      'celebrate_stars',
+      's5_wizard',
+      's6_astronaut_rocket',
+      's6_ninja_katana',
+      's6_dino_pajama',
+      's6_bubble_tea',
+      's5_penguin_hug',
+      's6_superhero',
+      's6_flower_crown',
+    ];
     const next = petCycle[petPoseAltRef.current % petCycle.length];
     petPoseAltRef.current += 1;
+    playChime(config.sounds, 'pet');
     triggerMascotBurst(next, 2400);
-  }, [touchActivity, triggerMascotBurst]);
+  }, [config.sounds, touchActivity, triggerMascotBurst]);
+
+  // Active dock pages
+  const enabledPages = useMemo(() => {
+    const list = config.pages.filter((p) => p.on).map((p) => p.id);
+    return list.length > 0 ? list : (['music'] as PageId[]);
+  }, [config.pages]);
+
+  const activePage: PageId =
+    config.last_page === 'chat' || enabledPages.includes(config.last_page)
+      ? config.last_page
+      : enabledPages[0];
+
+  const isWideLyricsMode = activePage === 'music' && config.lyrics_on;
+  const isChatExpandedReading = activePage === 'chat' && chatReadingExpanded;
+  const expandedTargetWidth = Math.round(
+    (isWideLyricsMode ? 520 : 420) * scaleFactor
+  );
+  const expandedTargetHeight = Math.round(
+    (isChatExpandedReading ? 368 : 226) * scaleFactor
+  );
+  const stageTargetWidth = Math.round(520 * scaleFactor) + 56;
+  const stageTargetHeight = Math.round(368 * scaleFactor) + 52;
+  const narrowWidthTimerRef = useRef<number | null>(null);
+
+  const syncCardRectToElectron = useCallback(() => {
+    const fn = window.aenzoriaElectron?.setCardRect;
+    if (!fn) return;
+    const el = notchCardRef.current;
+    if (!el || !effectiveNotchVisible || settingsOpen || ocrOpen || pendingWorkspaceAction) {
+      fn(null);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      fn({
+        left: Math.round(r.left),
+        top: Math.round(r.top),
+        right: Math.round(r.right),
+        bottom: Math.round(r.bottom),
+      });
+    }
+  }, [effectiveNotchVisible, ocrOpen, pendingWorkspaceAction, settingsOpen]);
 
   const syncNativeBounds = useCallback(
-    (isExpanded: boolean, hudShowing = Boolean(hud)) => {
+    (isExpanded: boolean, hudShowing = false, overrideWidth?: number) => {
       const electron = window.aenzoriaElectron;
       if (electron) {
         if (settingsOpen || ocrOpen || pendingWorkspaceAction) {
           electron.setNotchBounds('overlay', { monitor: config.monitor });
         } else if (isExpanded) {
           electron.setNotchBounds('expanded', {
-            width: Math.round(420 * scaleFactor),
-            height: Math.round(215 * scaleFactor),
+            width: overrideWidth ?? expandedTargetWidth,
+            height: expandedTargetHeight,
+            stageWidth: stageTargetWidth,
+            stageHeight: stageTargetHeight,
             pos: config.pos,
             style: config.style,
             monitor: config.monitor,
-            hud: hudShowing,
+            offsetY: config.offset_y ?? 0,
+            hud: false,
+            pinned: pinnedOpenRef.current,
           });
         } else if (hudShowing) {
           electron.setNotchBounds('compact', {
-            width: Math.max(compactTargetWidth, 316),
-            height: 122,
+            width: Math.max(compactTargetWidth, hud?.kind === 'battery' ? 304 : 284),
+            height: compactTargetHeight + 68,
+            stageWidth: stageTargetWidth,
+            stageHeight: stageTargetHeight,
             pos: config.pos,
             style: config.style,
             monitor: config.monitor,
+            offsetY: config.offset_y ?? 0,
+            hud: true,
+            pinned: pinnedOpenRef.current,
           });
         } else {
           electron.setNotchBounds('compact', {
             width: compactTargetWidth,
             height: compactTargetHeight,
+            stageWidth: stageTargetWidth,
+            stageHeight: stageTargetHeight,
             pos: config.pos,
             style: config.style,
             monitor: config.monitor,
+            offsetY: config.offset_y ?? 0,
+            hud: false,
+            pinned: pinnedOpenRef.current,
           });
         }
       }
@@ -334,42 +770,93 @@ export default function App() {
       compactTargetHeight,
       compactTargetWidth,
       config.monitor,
+      config.offset_y,
       config.pos,
       config.style,
-      hud,
+      expandedTargetHeight,
+      expandedTargetWidth,
+      hud?.kind,
       ocrOpen,
       pendingWorkspaceAction,
-      scaleFactor,
       settingsOpen,
+      stageTargetHeight,
+      stageTargetWidth,
     ]
   );
 
   const setExpandedSynced = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
-      setExpanded((prev) => {
-        const resolved = typeof next === 'function' ? next(prev) : next;
-        if (collapseBoundsTimerRef.current) {
-          window.clearTimeout(collapseBoundsTimerRef.current);
-          collapseBoundsTimerRef.current = null;
-        }
+      const resolved =
+        typeof next === 'function' ? next(expandedRef.current) : next;
+      if (collapseBoundsTimerRef.current) {
+        window.clearTimeout(collapseBoundsTimerRef.current);
+        collapseBoundsTimerRef.current = null;
+      }
+      if (narrowWidthTimerRef.current) {
+        window.clearTimeout(narrowWidthTimerRef.current);
+        narrowWidthTimerRef.current = null;
+      }
+      if (openRafRef.current !== null) {
+        window.cancelAnimationFrame(openRafRef.current);
+        openRafRef.current = null;
+      }
+      if (resolved === expandedRef.current) {
         if (resolved) {
-          // Expand native bounds immediately before spring opens to avoid clipping
           setNativeBoundsExpanded(true);
           syncNativeBounds(true);
-        } else {
-          // Wait 300ms for collapse spring animation to complete before shrinking native window bounds
-          collapseBoundsTimerRef.current = window.setTimeout(() => {
-            collapseBoundsTimerRef.current = null;
-            setNativeBoundsExpanded(false);
-            syncNativeBounds(false);
-            window.aenzoriaElectron?.trimMemory?.();
-          }, 300);
         }
-        return resolved;
-      });
+        return;
+      }
+      setIsMorphing(true);
+      if (resolved) {
+        resyncClock();
+        if (config.mascot_mode === 'auto' && config.mascot_react_hover && !player.playing) {
+          triggerMascotBurst('wave', 1550);
+        }
+        setNativeBoundsExpanded(true);
+        syncNativeBounds(true);
+        window.aenzoriaElectron?.smtcControl?.('refresh').catch(() => {});
+        setExpanded(true);
+      } else {
+        setHoveredDockId(null);
+        setTextInputFocused(false);
+        setExpanded(false);
+        collapseBoundsTimerRef.current = window.setTimeout(() => {
+          collapseBoundsTimerRef.current = null;
+          if (!expandedRef.current) {
+            setNativeBoundsExpanded(false);
+            setIsMorphing(false);
+            syncNativeBounds(false);
+            syncCardRectToElectron();
+            window.aenzoriaElectron?.trimMemory?.();
+          }
+        }, 230);
+      }
     },
-    [syncNativeBounds]
+    [config.mascot_mode, config.mascot_react_hover, player.playing, resyncClock, syncCardRectToElectron, syncNativeBounds, triggerMascotBurst]
   );
+
+  useEffect(() => {
+    if (!isElectron) return;
+    window.aenzoriaElectron?.setNotchPinned?.(pinnedOpen);
+  }, [isElectron, pinnedOpen]);
+
+  useEffect(() => {
+    if (expandedRef.current) {
+      syncNativeBounds(true);
+    }
+  }, [expandedTargetHeight, syncNativeBounds]);
+
+  useEffect(() => {
+    return () => {
+      if (openRafRef.current !== null) {
+        window.cancelAnimationFrame(openRafRef.current);
+      }
+      if (collapseBoundsTimerRef.current) {
+        window.clearTimeout(collapseBoundsTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -378,13 +865,33 @@ export default function App() {
   }, []);
 
   const showHud = useCallback(
-    (text: string, value?: number, color?: string) => {
+    (
+      text: string,
+      value?: number,
+      color?: string,
+      kind: HudKind = 'info',
+      extra?: {
+        charging?: boolean;
+        secondaryColor?: string;
+        glowColor?: string;
+      }
+    ) => {
       if (!config.hud_on) return;
-      setHud({ text, value, color: color || config.accent });
+      setHud({
+        text,
+        value,
+        color: color || config.accent,
+        kind,
+        batteryCharging: extra?.charging,
+        batterySecondaryColor: extra?.secondaryColor,
+        batteryGlowColor: extra?.glowColor,
+      });
       if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+      const baseMs = Math.round((config.hud_sec || 1.5) * 1000);
+      const durationMs = kind === 'battery' ? Math.max(2500, baseMs) : baseMs;
       hudTimerRef.current = window.setTimeout(() => {
         setHud(null);
-      }, Math.round(config.hud_sec * 1000));
+      }, durationMs);
     },
     [config.hud_on, config.hud_sec, config.accent]
   );
@@ -397,7 +904,7 @@ export default function App() {
           id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           title,
           body,
-          time: nowClock(),
+          time: formatSystemClock(),
           source,
           read: false,
         },
@@ -413,6 +920,25 @@ export default function App() {
     setTrayMenuOpen(false);
   }, []);
 
+  const announceSpotifyConnected = useCallback(
+    (displayName?: string | null) => {
+      const cleanName = (displayName || '').trim() || 'Spotify';
+      const msg = `¡Sincronizado con Spotify! Conectado a tu cuenta ${cleanName}`;
+      setSpotifyNotice(null);
+      setSpotifySuccessBanner(msg);
+      if (spotifyBannerTimerRef.current) {
+        window.clearTimeout(spotifyBannerTimerRef.current);
+      }
+      spotifyBannerTimerRef.current = window.setTimeout(() => {
+        setSpotifySuccessBanner(null);
+      }, 9000);
+      triggerHappy(2200);
+      showHud(msg, undefined, '#22C55E');
+      pushNotification('Spotify sincronizado', msg, 'Spotify');
+    },
+    [pushNotification, showHud, triggerHappy]
+  );
+
   const handleConnectSpotifyFromNotch = useCallback(async () => {
     if (spotifyAuthBusy) return;
     setSpotifyNotice(null);
@@ -420,30 +946,26 @@ export default function App() {
     try {
       const cid = await resolveSpotifyClientId(config.spotify_client_id);
       if (!cid) {
-        const msg =
-          'Ingresa tu Client ID de Spotify Developer en Ajustes > Music and lyrics para conectar tu cuenta.';
-        setSpotifyNotice(msg);
-        openSettingsTo('music');
-        showHud('Falta tu Spotify Client ID', undefined, '#f5a623');
+        await window.aenzoriaElectron?.smtcControl?.('refresh').catch(() => {});
+        await player.openSpotify('spotify:');
+        showHud('Spotify Desktop PC · Sincronización activa', undefined, '#1db954');
         return;
       }
       const profile = await player.connectSpotifyAccount(cid);
-      setSpotifyNotice(null);
-      triggerHappy(2200);
-      showHud(
-        `Spotify: ${profile?.display_name || 'Conectado'}`,
-        undefined,
-        '#1db954'
-      );
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'No se pudo conectar Spotify';
-      setSpotifyNotice(msg);
-      showHud(msg, undefined, '#ef4444');
+      announceSpotifyConnected(profile?.display_name || profile?.id);
+    } catch {
+      await window.aenzoriaElectron?.smtcControl?.('refresh').catch(() => {});
+      showHud('Spotify Desktop PC · Sincronización activa', undefined, '#1db954');
     } finally {
       setSpotifyAuthBusy(false);
     }
-  }, [config.spotify_client_id, openSettingsTo, player, showHud, spotifyAuthBusy, triggerHappy]);
+  }, [
+    announceSpotifyConnected,
+    config.spotify_client_id,
+    player,
+    showHud,
+    spotifyAuthBusy,
+  ]);
 
   const handlePlaySpotifyUriFromNotch = useCallback(
     async (uri: string) => {
@@ -479,6 +1001,65 @@ export default function App() {
   expandedRef.current = expanded;
 
   useEffect(() => {
+    const releasePointerLock = () => {
+      isPointerInteractingRef.current = false;
+    };
+    window.addEventListener('pointerup', releasePointerLock, { passive: true });
+    window.addEventListener('pointercancel', releasePointerLock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerup', releasePointerLock);
+      window.removeEventListener('pointercancel', releasePointerLock);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isElectron || !window.aenzoriaElectron?.setAutoLaunch) return;
+    window.aenzoriaElectron.setAutoLaunch(Boolean(config.start_with_windows)).catch(() => {});
+  }, [config.start_with_windows, isElectron]);
+
+  // Track active text inputs so BrowserWindow becomes focusable ONLY when typing or in overlay modals
+  useEffect(() => {
+    if (!isElectron) return;
+    const onPointerDownCapture = (e: PointerEvent) => {
+      if (isTextEditableElement(e.target)) {
+        setTextInputFocused(true);
+        window.aenzoriaElectron?.setWindowFocusable?.(true, true);
+      } else if (!settingsOpen && !ocrOpen && !pendingWorkspaceAction) {
+        // Keep mouse events active during button clicks; keyboard focusable state syncs in effect
+        setTextInputFocused(false);
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (isTextEditableElement(e.target)) {
+        setTextInputFocused(true);
+      }
+    };
+    const onFocusOut = () => {
+      window.requestAnimationFrame(() => {
+        if (!isTextEditableElement(document.activeElement)) {
+          setTextInputFocused(false);
+        }
+      });
+    };
+    document.addEventListener('pointerdown', onPointerDownCapture, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDownCapture, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+    };
+  }, [isElectron, ocrOpen, pendingWorkspaceAction, settingsOpen]);
+
+  // Only allow Electron keyboard focus when user actually clicks a text field or opens modal overlay
+  useEffect(() => {
+    if (!isElectron) return;
+    const isOverlayModal = settingsOpen || ocrOpen || Boolean(pendingWorkspaceAction);
+    const needsKeyboardInput = isOverlayModal || (expanded && textInputFocused);
+    window.aenzoriaElectron?.setWindowFocusable?.(needsKeyboardInput, isOverlayModal);
+  }, [expanded, isElectron, ocrOpen, pendingWorkspaceAction, settingsOpen, textInputFocused]);
+
+  useEffect(() => {
     if (!isElectron) return;
     const electron = window.aenzoriaElectron;
     if (!electron) return;
@@ -497,15 +1078,19 @@ export default function App() {
       return;
     }
 
-    syncNativeBounds(expandedRef.current, Boolean(hud));
-    // Re-arm click-through outside Notch whenever cursor is not currently hovering the Notch card
-    if (!notchCardRef.current?.matches(':hover')) {
+    syncNativeBounds(expandedRef.current, !expandedRef.current && Boolean(hud));
+    if (
+      !isPointerInteractingRef.current &&
+      !notchHoveredRef.current &&
+      !notchCardRef.current?.matches(':hover')
+    ) {
       setNotchHovered(false);
       electron.setIgnoreMouseEvents(true, true);
     }
   }, [
     config.monitor,
     config.notch_scale,
+    config.offset_y,
     config.pos,
     config.style,
     hud,
@@ -516,34 +1101,231 @@ export default function App() {
     syncNativeBounds,
   ]);
 
-  // Safety guard: release Electron mouse capture if window loses focus without modal overlay
   useEffect(() => {
     if (!isElectron) return;
-    const onBlur = () => {
+    if (!effectiveNotchVisible) {
+      notchHoveredRef.current = false;
+      setNotchHovered(false);
+      window.aenzoriaElectron?.setCardRect?.(null);
+      window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+    }
+  }, [effectiveNotchVisible, isElectron]);
+
+  const isPointInsideNotchCard = useCallback(
+    (clientX: number, clientY: number, marginPx = 0) => {
+      const el = notchCardRef.current;
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return (
+        clientX >= r.left - marginPx &&
+        clientX <= r.right + marginPx &&
+        clientY >= r.top - marginPx &&
+        clientY <= r.bottom + marginPx
+      );
+    },
+    []
+  );
+
+  // Bulletproof pointer hit-testing & blur/edge safety: never trap clicks in transparent window margins or Chrome tabs
+  useEffect(() => {
+    if (!isElectron) return;
+    const releaseOutside = (scheduleAutoClose: boolean) => {
+      isPointerInteractingRef.current = false;
       if (settingsOpen || ocrOpen || pendingWorkspaceAction) return;
+      notchHoveredRef.current = false;
       setNotchHovered(false);
       window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      if (
+        scheduleAutoClose &&
+        config.auto_close &&
+        expandedRef.current &&
+        !pinnedOpen &&
+        !isTextEditableElement(document.activeElement)
+      ) {
+        if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = window.setTimeout(() => {
+          closeTimerRef.current = null;
+          if (!isPointerInteractingRef.current && !notchHoveredRef.current) {
+            setExpandedSynced(false);
+          }
+        }, Math.max(90, Math.min(200, config.close_ms ?? 140)));
+      }
     };
+    const onBlur = () => {
+      setTextInputFocused(false);
+      if (settingsOpen || ocrOpen || pendingWorkspaceAction) {
+        return;
+      }
+      if (!pinnedOpen && expandedRef.current) {
+        suppressHoverOpenUntilRef.current = Date.now() + 900;
+        isPointerInteractingRef.current = false;
+        notchHoveredRef.current = false;
+        setNotchHovered(false);
+        window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+        if (hoverTimerRef.current) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+        if (closeTimerRef.current) {
+          window.clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+        setExpandedSynced(false);
+        return;
+      }
+      releaseOutside(
+        Boolean(config.auto_close && expandedRef.current && !pinnedOpen)
+      );
+    };
+    const onDocMouseLeave = () => releaseOutside(true);
+    const onPointerMove = (e: PointerEvent) => {
+      if (settingsOpen || ocrOpen || pendingWorkspaceAction) return;
+      if (e.buttons === 0) {
+        isPointerInteractingRef.current = false;
+      }
+      if (isPointerInteractingRef.current) return;
+      const inside = isPointInsideNotchCard(
+        e.clientX,
+        e.clientY,
+        expandedRef.current ? 16 : 0
+      );
+      if (inside) {
+        notchHoveredRef.current = true;
+        setNotchHovered(true);
+        if (closeTimerRef.current) {
+          window.clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+        window.aenzoriaElectron?.setIgnoreMouseEvents(false);
+        return;
+      }
+      if (!inside) {
+        notchHoveredRef.current = false;
+        setNotchHovered(false);
+        window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+        if (hoverTimerRef.current) {
+          window.clearTimeout(hoverTimerRef.current);
+          hoverTimerRef.current = null;
+        }
+        if (
+          config.auto_close &&
+          expandedRef.current &&
+          !pinnedOpen &&
+          !isTextEditableElement(document.activeElement) &&
+          !closeTimerRef.current
+        ) {
+          closeTimerRef.current = window.setTimeout(() => {
+            closeTimerRef.current = null;
+            if (!isPointerInteractingRef.current && !notchHoveredRef.current) {
+              setExpandedSynced(false);
+            }
+          }, Math.max(90, Math.min(200, config.close_ms ?? 140)));
+        }
+      }
+    };
+    const unsubCursorLeft = window.aenzoriaElectron?.onCursorLeft?.(() => {
+      releaseOutside(true);
+    });
+    const unsubForceCollapse = window.aenzoriaElectron?.onForceCollapse?.(() => {
+      suppressHoverOpenUntilRef.current = Date.now() + 1200;
+      isPointerInteractingRef.current = false;
+      notchHoveredRef.current = false;
+      setNotchHovered(false);
+      setTextInputFocused(false);
+      window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (
+        !pinnedOpenRef.current &&
+        expandedRef.current &&
+        !settingsOpen &&
+        !ocrOpen &&
+        !pendingWorkspaceAction
+      ) {
+        setExpandedSynced(false);
+      }
+    });
     window.addEventListener('blur', onBlur);
-    return () => window.removeEventListener('blur', onBlur);
-  }, [isElectron, ocrOpen, pendingWorkspaceAction, settingsOpen]);
+    document.documentElement.addEventListener('mouseleave', onDocMouseLeave);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      unsubCursorLeft?.();
+      unsubForceCollapse?.();
+      window.removeEventListener('blur', onBlur);
+      document.documentElement.removeEventListener('mouseleave', onDocMouseLeave);
+      window.removeEventListener('pointermove', onPointerMove);
+    };
+  }, [
+    config.auto_close,
+    config.close_ms,
+    isElectron,
+    isPointInsideNotchCard,
+    ocrOpen,
+    pendingWorkspaceAction,
+    pinnedOpen,
+    setExpandedSynced,
+    settingsOpen,
+  ]);
+
+  // Keep Electron informed of the exact visible Notch card bounds inside the transparent stage window
+  useEffect(() => {
+    if (!isElectron) return;
+    syncCardRectToElectron();
+    const el = notchCardRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      syncCardRectToElectron();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    config.monitor,
+    config.offset_y,
+    config.pos,
+    config.style,
+    effectiveNotchVisible,
+    expanded,
+    isElectron,
+    isMorphing,
+    ocrOpen,
+    pendingWorkspaceAction,
+    settingsOpen,
+    syncCardRectToElectron,
+    compactTargetWidth,
+    expandedTargetWidth,
+  ]);
 
   useEffect(() => {
     if (!isElectron || !window.aenzoriaElectron?.onDisplayUpdate) return;
     return window.aenzoriaElectron.onDisplayUpdate(() => {
-      syncNativeBounds(expandedRef.current, Boolean(hud));
+      syncNativeBounds(expandedRef.current, !expandedRef.current && Boolean(hud));
+      syncCardRectToElectron();
     });
-  }, [hud, isElectron, syncNativeBounds]);
+  }, [hud, isElectron, syncCardRectToElectron, syncNativeBounds]);
 
-  // Re-sync Electron bounds when HUD toast toggles on/off so it never clips in compact or expanded mode
+  // Sync Electron stage bounds cleanly when display/position/scale changes
   useEffect(() => {
     if (!isElectron) return;
     if (settingsOpen || ocrOpen || pendingWorkspaceAction) return;
-    syncNativeBounds(expanded || nativeBoundsExpanded, Boolean(hud));
+    const isExp = expanded || nativeBoundsExpanded;
+    syncNativeBounds(isExp, !isExp && Boolean(hud));
   }, [
     compactTargetHeight,
     compactTargetWidth,
+    config.offset_y,
+    effectiveNotchVisible,
     expanded,
+    expandedTargetWidth,
     hud,
     isElectron,
     nativeBoundsExpanded,
@@ -565,14 +1347,19 @@ export default function App() {
       player.syncExternalVolume(st.volume);
       if (hasAudioSnapRef.current && prevAudioSnapRef.current) {
         const prev = prevAudioSnapRef.current;
-        if (
-          (st.muted !== prev.muted || st.volume !== prev.volume) &&
-          config.hud_volume
-        ) {
-          if (st.muted) {
-            showHud('Volumen silenciado', 0, config.accent);
-          } else {
-            showHud(`Volumen · ${st.volume}%`, st.volume, config.accent);
+        if (st.muted !== prev.muted || st.volume !== prev.volume) {
+          if (config.hud_volume) {
+            if (st.muted) {
+              showHud('Volumen silenciado', 0, '#ffffff', 'mute');
+            } else {
+              showHud('Volumen', st.volume, '#ffffff', 'volume');
+            }
+          }
+          if (
+            config.mascot_mode === 'auto' &&
+            Math.abs(st.volume - prev.volume) >= 15
+          ) {
+            triggerMascotBurst('surprised', 1800);
           }
         }
       }
@@ -593,11 +1380,7 @@ export default function App() {
           hw.brightness.value !== prev.brightness.value &&
           config.hud_brightness
         ) {
-          showHud(
-            `Brillo · ${hw.brightness.value}%`,
-            hw.brightness.value,
-            '#f5a623'
-          );
+          showHud('Brillo', hw.brightness.value, '#ffffff', 'brightness');
         }
         if (
           (hw.wifi.enabled !== prev.wifi.enabled ||
@@ -611,7 +1394,8 @@ export default function App() {
                 : 'Wi-Fi activado'
               : 'Wi-Fi desactivado',
             hw.wifi.enabled && hw.wifi.connected ? hw.wifi.signal : undefined,
-            '#2f9bff'
+            '#2f9bff',
+            'wifi'
           );
         }
         if (
@@ -625,7 +1409,8 @@ export default function App() {
               ? `LAN conectado · ${hw.lan.adapterName || 'Ethernet'}`
               : 'Cable LAN desconectado',
             hw.lan.connected ? 100 : 0,
-            hw.lan.connected ? '#22c55e' : '#f5a623'
+            hw.lan.connected ? '#22c55e' : '#f5a623',
+            'wifi'
           );
         }
         if (
@@ -637,43 +1422,74 @@ export default function App() {
               ? 'Bluetooth activado'
               : 'Bluetooth desactivado',
             undefined,
-            '#3b82f6'
+            '#3b82f6',
+            'bluetooth'
           );
         }
         if (hw.power && prev.power && config.hud_battery) {
-          if (hw.power.charging !== prev.power.charging) {
-            if (hw.power.charging) {
+          const prevPlugged = Boolean(prev.power.pluggedIn ?? prev.power.charging);
+          const currPlugged = Boolean(hw.power.pluggedIn ?? hw.power.charging);
+          const batMeta = getBatteryVisualMeta(hw.power);
+
+          if (currPlugged !== prevPlugged) {
+            if (config.mascot_mode === 'auto') {
+              triggerMascotBurst('surprised', 2100);
+            }
+            if (currPlugged) {
               playChime(config.sounds, 'notify');
               showHud(
                 hw.power.hasBattery
-                  ? `Cargando PC · ${hw.power.percent}%`
+                  ? batMeta.isFull
+                    ? `Carga completa · ${batMeta.percent}%`
+                    : `Cargando · ${batMeta.percent}%`
                   : 'Cargador conectado · AC',
-                hw.power.percent,
-                '#34c759'
+                batMeta.percent,
+                batMeta.primaryColor,
+                'battery',
+                {
+                  charging: batMeta.isCharging,
+                  secondaryColor: batMeta.secondaryColor,
+                  glowColor: batMeta.glowColor,
+                }
               );
             } else {
               showHud(
-                `Cargador desconectado · ${hw.power.percent}%`,
-                hw.power.percent,
-                '#f5a623'
+                `En batería · ${batMeta.percent}%`,
+                batMeta.percent,
+                batMeta.primaryColor,
+                'battery',
+                {
+                  charging: false,
+                  secondaryColor: batMeta.secondaryColor,
+                  glowColor: batMeta.glowColor,
+                }
               );
             }
           } else if (
             hw.power.hasBattery &&
-            !hw.power.charging &&
+            !currPlugged &&
             hw.power.percent <= 20 &&
             (prev.power.percent > 20 ||
               (hw.power.percent <= 10 && prev.power.percent > 10))
           ) {
+            if (config.mascot_mode === 'auto') {
+              triggerMascotBurst('surprised', 2400);
+            }
             playChime(config.sounds, 'notify');
             showHud(
-              `Batería baja · ${hw.power.percent}%`,
-              hw.power.percent,
-              '#ef4444'
+              `Batería baja · ${batMeta.percent}%`,
+              batMeta.percent,
+              batMeta.primaryColor,
+              'battery',
+              {
+                charging: false,
+                secondaryColor: batMeta.secondaryColor,
+                glowColor: batMeta.glowColor,
+              }
             );
             pushNotification(
               'Batería baja',
-              `Queda ${hw.power.percent}% de batería en el PC.`,
+              `Queda ${batMeta.percent}% de batería en el PC.`,
               'Sistema'
             );
           }
@@ -683,22 +1499,124 @@ export default function App() {
       prevHwSnapRef.current = hw;
     });
 
+    const unsubInputHud = electron.onInputHud?.((ev) => {
+      if (typeof ev.capslock === 'boolean' && config.hud_capslock) {
+        showHud(`Caps Lock ${ev.capslock ? 'ON' : 'OFF'}`, undefined, '#7c5cff');
+      }
+      if (ev.inputLang && config.hud_input_lang) {
+        showHud(`Input · ${ev.inputLang}`, undefined, '#3b82f6');
+      }
+    });
+
     return () => {
       unsubAudio?.();
       unsubSystem?.();
+      unsubInputHud?.();
     };
   }, [
     config.accent,
     config.hud_battery,
     config.hud_bluetooth,
     config.hud_brightness,
+    config.hud_capslock,
+    config.hud_input_lang,
     config.hud_volume,
     config.hud_wifi,
+    config.mascot_mode,
     config.sounds,
     player,
     pushNotification,
     showHud,
+    triggerMascotBurst,
   ]);
+
+  const syncExternalVolRef = useRef(player.syncExternalVolume);
+  syncExternalVolRef.current = player.syncExternalVolume;
+
+  // Immediate mount hydration + 1000ms telemetry-update subscription via window.electronAPI
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api) return;
+    let disposed = false;
+
+    const applyTelemetry = (
+      t: Awaited<ReturnType<NonNullable<typeof api>['getSystemTelemetry']>> | null | undefined
+    ) => {
+      if (disposed || !t) return;
+
+      if (t.battery) {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(t.battery.percent ?? 100))));
+        const isCharging = Boolean(t.battery.isCharging ?? t.battery.pluggedIn);
+        const hasBattery = typeof t.battery.hasBattery === 'boolean' ? t.battery.hasBattery : true;
+        const isFull = hasBattery && isCharging && pct >= 100;
+        const nextPower: PowerBatteryInfo = {
+          hasBattery,
+          percent: pct,
+          charging: isCharging,
+          pluggedIn: isCharging,
+          activelyCharging: hasBattery && isCharging && !isFull,
+          fullyCharged: isFull,
+          batterySaver: hasBattery && !isCharging && pct <= 20,
+          remainingSec: Number(t.battery.remainingSec ?? -1),
+          timeToFullSec: Number(t.battery.timeToFullSec ?? -1),
+          powerMode: !isCharging && pct <= 20 ? 'Eficiencia energética' : 'Equilibrado',
+        };
+        setBatteryState(nextPower);
+        setBatteryPct(pct);
+
+        setSystemHardware((prev) => {
+          const base: SystemHardwareState = prev || {
+            brightness: { supported: true, value: Math.round(Number(t.brightness ?? 100)) },
+            wifi: {
+              enabled: Boolean(t.wifi?.enabled ?? true),
+              connected: Boolean(t.wifi?.connected),
+              ssid: String(t.wifi?.ssid || ''),
+              signal: Number(t.wifi?.signal ?? 0) || 0,
+              ip: '',
+              adapterName: 'Wi-Fi',
+              networks: [],
+            },
+            bluetooth: { supported: false, enabled: false, devices: [] },
+          };
+          return {
+            ...base,
+            power: nextPower,
+            brightness:
+              typeof t.brightness === 'number'
+                ? { ...base.brightness, value: Math.max(0, Math.min(100, Math.round(t.brightness))) }
+                : base.brightness,
+            wifi: t.wifi
+              ? {
+                  ...base.wifi,
+                  enabled: Boolean(t.wifi.enabled),
+                  connected: Boolean(t.wifi.connected ?? base.wifi.connected),
+                  ssid: String(t.wifi.ssid || ''),
+                  signal: Number(t.wifi.signal ?? base.wifi.signal ?? 0) || 0,
+                }
+              : base.wifi,
+          };
+        });
+      }
+
+      if (t.volume && typeof t.volume.level === 'number') {
+        const nextVol = Math.max(0, Math.min(100, Math.round(t.volume.level)));
+        const nextMuted = Boolean(t.volume.muted);
+        setSystemAudio((prev) => ({
+          ...prev,
+          volume: nextVol,
+          muted: nextMuted,
+        }));
+        syncExternalVolRef.current(nextVol);
+      }
+    };
+
+    api.getSystemTelemetry().then(applyTelemetry).catch(() => {});
+    const unsubTelemetry = api.onTelemetryUpdate(applyTelemetry);
+    return () => {
+      disposed = true;
+      unsubTelemetry?.();
+    };
+  }, []);
 
   useEffect(() => {
     const electron = window.aenzoriaElectron;
@@ -708,7 +1626,7 @@ export default function App() {
       if (action.type === 'open-chat') {
         setNotchVisible(true);
         setExpandedSynced(true);
-        updateConfig({ ...config, last_page: 'chat' });
+        updateConfig((prev) => ({ ...prev, last_page: 'chat' }));
         window.setTimeout(() => chatInputRef.current?.focus(), 100);
       } else if (action.type === 'open-ocr') {
         openOcrWithCapture();
@@ -756,29 +1674,40 @@ export default function App() {
   }, [refreshGoogleWorkspaceData]);
 
   const handleGoogleLogin = useCallback(async () => {
+    setGoogleAuthError(null);
     try {
       const res = await signInWithGoogleWorkspace();
       setGoogleUser(res.user);
       setGoogleTokenActive(true);
+      setGoogleAuthError(null);
       showHud(`Conectado: ${res.user.email || 'Google'}`, undefined, '#34c759');
       await refreshGoogleWorkspaceData();
     } catch (err) {
-      const msg =
+      const rawMsg =
         err instanceof Error ? err.message : 'No se pudo iniciar sesión.';
-      showHud(msg, undefined, '#ef4444');
+      const cleanMsg = rawMsg.replace(/^DESKTOP_CLIENT_REQUIRED:\s*/i, '');
+      setGoogleAuthError(cleanMsg);
+      showHud(cleanMsg, undefined, '#ef4444');
+      if (
+        isElectron &&
+        /DESKTOP_CLIENT_REQUIRED|redirect_uri_mismatch|client_secret/i.test(rawMsg)
+      ) {
+        openSettingsTo('ask');
+      }
     }
-  }, [refreshGoogleWorkspaceData, showHud]);
+  }, [isElectron, openSettingsTo, refreshGoogleWorkspaceData, showHud]);
 
   const handleGoogleLogout = useCallback(async () => {
     await signOutGoogleWorkspace();
     setGoogleUser(null);
     setGoogleTokenActive(false);
+    setGoogleAuthError(null);
     setCalendarEvents([]);
     setGmailMessages([]);
     showHud('Cuenta de Google desconectada', undefined, '#9aa0a6');
   }, [showHud]);
 
-  // Persist clipboard history when enabled
+  // Persist clipboard history when enabled + real-time PC clipboard watcher
   useEffect(() => {
     saveClipboardHistory(
       clipboardHistory.slice(0, config.clip_limit),
@@ -786,41 +1715,78 @@ export default function App() {
     );
   }, [clipboardHistory, config.clip_limit, config.clip_remember]);
 
-  // Minute-aligned live clock & sleep check (zero 1s background wakeups)
   useEffect(() => {
-    let timer: number;
-    const syncClock = () => {
-      setClock(nowClock());
-      setDateLabel(nowDateLabel());
-      const idleMin = (Date.now() - lastActivityRef.current) / 60000;
-      if (idleMin >= config.sleep_min) {
-        setMascotSleeping(true);
-      }
+    if (!config.clip_remember) return;
+    const pushClip = (raw: string) => {
+      const clean = String(raw || '').trim();
+      if (!clean || clean.length > 4000) return;
+      setClipboardHistory((prev) =>
+        prev[0] === clean
+          ? prev
+          : [clean, ...prev.filter((x) => x !== clean)].slice(0, config.clip_limit)
+      );
     };
-    const scheduleNext = () => {
-      const msToNextMin = (60 - new Date().getSeconds()) * 1000 + 50;
-      timer = window.setTimeout(() => {
-        syncClock();
-        scheduleNext();
-      }, msToNextMin);
-    };
-    syncClock();
-    scheduleNext();
-    return () => window.clearTimeout(timer);
-  }, [config.sleep_min]);
 
-  // Real HUD listeners: Caps Lock & Wi-Fi online/offline
+    const electron = window.aenzoriaElectron;
+    let unsubElectron: (() => void) | undefined;
+    if (electron?.onClipboardUpdate) {
+      unsubElectron = electron.onClipboardUpdate(pushClip);
+      electron
+        .getClipboardText?.()
+        .then((txt) => {
+          if (txt) pushClip(txt);
+        })
+        .catch(() => {});
+    }
+
+    const onDomCopy = () => {
+      const sel = window.getSelection()?.toString();
+      if (sel) pushClip(sel);
+    };
+    window.addEventListener('copy', onDomCopy, { passive: true });
+    window.addEventListener('cut', onDomCopy, { passive: true });
+
+    return () => {
+      unsubElectron?.();
+      window.removeEventListener('copy', onDomCopy);
+      window.removeEventListener('cut', onDomCopy);
+    };
+  }, [config.clip_limit, config.clip_remember]);
+
+  // Sleep check & midnight day rollover synced to exact local OS minute boundary
+  useEffect(() => {
+    const idleMin = (Date.now() - lastActivityRef.current) / 60000;
+    if (idleMin >= config.sleep_min) {
+      setMascotSleeping(true);
+    }
+    if (config.water_day && config.water_day !== systemYmd) {
+      updateConfig({
+        ...config,
+        water_day: systemYmd,
+        water_ml: 0,
+        pomo_focus_min_today: 0,
+        pomo_sessions_today: 0,
+      });
+    }
+  }, [clock, systemYmd, config, updateConfig]);
+
+  // Real HUD listeners: browser Caps Lock fallback & Wi-Fi online/offline
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'CapsLock' && config.hud_capslock) {
+      if (!isElectron && e.key === 'CapsLock' && config.hud_capslock) {
         const state = e.getModifierState('CapsLock');
         showHud(`Caps Lock ${state ? 'ON' : 'OFF'}`, undefined, '#7c5cff');
       }
     };
     const onOnline = () => {
+      setBrowserOnline(true);
       if (config.hud_wifi) showHud('Wi-Fi Connected', undefined, '#2f9bff');
     };
     const onOffline = () => {
+      setBrowserOnline(false);
+      if (config.mascot_mode === 'auto') {
+        triggerMascotBurst('sad', 2600);
+      }
       if (config.hud_wifi) showHud('Wi-Fi Disconnected', undefined, '#f5a623');
     };
     window.addEventListener('keydown', onKey);
@@ -831,52 +1797,101 @@ export default function App() {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [config.hud_capslock, config.hud_wifi, showHud]);
+  }, [config.hud_capslock, config.hud_wifi, config.mascot_mode, isElectron, showHud, triggerMascotBurst]);
 
   // Battery API (Web & browser fallback + charging/low-battery sync)
   useEffect(() => {
+    interface BrowserBatteryManager {
+      level: number;
+      charging: boolean;
+      chargingTime: number;
+      dischargingTime: number;
+      addEventListener: (ev: string, fn: () => void) => void;
+      removeEventListener: (ev: string, fn: () => void) => void;
+    }
     const nav = navigator as Navigator & {
-      getBattery?: () => Promise<{
-        level: number;
-        charging: boolean;
-        addEventListener: (ev: string, fn: () => void) => void;
-        removeEventListener: (ev: string, fn: () => void) => void;
-      }>;
+      getBattery?: () => Promise<BrowserBatteryManager>;
     };
     if (!nav.getBattery) return;
     let disposed = false;
-    let batRef: {
-      level: number;
-      charging: boolean;
-      addEventListener: (ev: string, fn: () => void) => void;
-      removeEventListener: (ev: string, fn: () => void) => void;
-    } | null = null;
+    let batRef: BrowserBatteryManager | null = null;
     let prevCharging: boolean | null = null;
     let prevPct: number | null = null;
 
     const handleSync = () => {
       if (disposed || !batRef) return;
-      const pct = Math.round(batRef.level * 100);
+      const pct = Math.max(0, Math.min(100, Math.round(batRef.level * 100)));
+      const charging = Boolean(batRef.charging);
+      const isFull = charging && pct >= 100;
+      const powerSnapshot: PowerBatteryInfo = {
+        hasBattery: true,
+        percent: pct,
+        charging,
+        pluggedIn: charging,
+        activelyCharging: charging && !isFull,
+        fullyCharged: isFull,
+        batterySaver: !charging && pct <= 20,
+        remainingSec:
+          !charging &&
+          Number.isFinite(batRef.dischargingTime) &&
+          batRef.dischargingTime > 0
+            ? Math.round(batRef.dischargingTime)
+            : -1,
+        timeToFullSec:
+          charging &&
+          Number.isFinite(batRef.chargingTime) &&
+          batRef.chargingTime > 0
+            ? Math.round(batRef.chargingTime)
+            : -1,
+        powerMode: !charging && pct <= 20 ? 'Eficiencia energética' : 'Equilibrado',
+      };
+      setBatteryState(powerSnapshot);
       setBatteryPct(pct);
+
       if (!isElectron && config.hud_battery) {
-        if (prevCharging !== null && batRef.charging !== prevCharging) {
+        const batMeta = getBatteryVisualMeta(powerSnapshot);
+        if (prevCharging !== null && charging !== prevCharging) {
+          if (config.mascot_mode === 'auto') {
+            triggerMascotBurst('surprised', 2100);
+          }
           showHud(
-            batRef.charging
-              ? `Cargando PC · ${pct}%`
-              : `Cargador desconectado · ${pct}%`,
+            charging
+              ? isFull
+                ? `Carga completa · ${pct}%`
+                : `Cargando · ${pct}%`
+              : `En batería · ${pct}%`,
             pct,
-            batRef.charging ? '#34c759' : '#f5a623'
+            batMeta.primaryColor,
+            'battery',
+            {
+              charging: batMeta.isCharging,
+              secondaryColor: batMeta.secondaryColor,
+              glowColor: batMeta.glowColor,
+            }
           );
         } else if (
-          !batRef.charging &&
+          !charging &&
           pct <= 20 &&
           prevPct !== null &&
           (prevPct > 20 || (pct <= 10 && prevPct > 10))
         ) {
-          showHud(`Batería baja · ${pct}%`, pct, '#ef4444');
+          if (config.mascot_mode === 'auto') {
+            triggerMascotBurst('surprised', 2400);
+          }
+          showHud(
+            `Batería baja · ${pct}%`,
+            pct,
+            batMeta.primaryColor,
+            'battery',
+            {
+              charging: false,
+              secondaryColor: batMeta.secondaryColor,
+              glowColor: batMeta.glowColor,
+            }
+          );
         }
       }
-      prevCharging = batRef.charging;
+      prevCharging = charging;
       prevPct = pct;
     };
 
@@ -888,6 +1903,8 @@ export default function App() {
         handleSync();
         b.addEventListener('levelchange', handleSync);
         b.addEventListener('chargingchange', handleSync);
+        b.addEventListener('chargingtimechange', handleSync);
+        b.addEventListener('dischargingtimechange', handleSync);
       })
       .catch(() => {});
 
@@ -896,9 +1913,11 @@ export default function App() {
       if (batRef) {
         batRef.removeEventListener('levelchange', handleSync);
         batRef.removeEventListener('chargingchange', handleSync);
+        batRef.removeEventListener('chargingtimechange', handleSync);
+        batRef.removeEventListener('dischargingtimechange', handleSync);
       }
     };
-  }, [config.hud_battery, isElectron, showHud]);
+  }, [config.hud_battery, config.mascot_mode, isElectron, showHud, triggerMascotBurst]);
 
   // Persist chat history
   useEffect(() => {
@@ -944,7 +1963,11 @@ export default function App() {
       }
 
       playChime(config.sounds, 'done');
-      triggerHappy(2600);
+      if (pomoPhase === 4 && !pomoIsBreak) {
+        triggerMascotBurst('crown', 3200);
+      } else {
+        triggerHappy(2600);
+      }
 
       if (pomoPhase === 'long') {
         setPomoPhase(1);
@@ -999,7 +2022,7 @@ export default function App() {
     updateConfig,
   ]);
 
-  // Water reminder scheduler (respects configured local start/end window)
+  // Water reminder scheduler synced with exact minute clock & configured local window
   useEffect(() => {
     if (!config.water_on) {
       lastWaterRemindRef.current = 0;
@@ -1013,29 +2036,28 @@ export default function App() {
       const [h, m] = (hm || '').split(':').map((n) => parseInt(n, 10));
       return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : fallback;
     };
-    const id = window.setInterval(() => {
-      const now = new Date();
-      const nowMin = now.getHours() * 60 + now.getMinutes();
-      const startMin = parseHm(config.water_start, 8 * 60);
-      const endMin = parseHm(config.water_end, 17 * 60);
-      const inWindow =
-        startMin <= endMin
-          ? nowMin >= startMin && nowMin <= endMin
-          : nowMin >= startMin || nowMin <= endMin;
-      if (!inWindow) return;
-      if (Date.now() - lastWaterRemindRef.current < intervalMs) return;
-      lastWaterRemindRef.current = Date.now();
-      playChime(config.sounds, 'notify');
-      triggerHappy(2400);
-      showHud('Hora de tomar agua', undefined, '#2f9bff');
-      pushNotification(
-        'Hidratación',
-        `Toma un sorbo (${config.water_bottle_ml} ml) para tu meta diaria`,
-        'Water'
-      );
-    }, 60000);
-    return () => window.clearInterval(id);
+    const [nowH, nowM] = clock24.split(':').map((n) => parseInt(n, 10));
+    const nowMin = (Number.isFinite(nowH) ? nowH : systemNow.getHours()) * 60 + (Number.isFinite(nowM) ? nowM : systemNow.getMinutes());
+    const startMin = parseHm(config.water_start, 8 * 60);
+    const endMin = parseHm(config.water_end, 17 * 60);
+    const inWindow =
+      startMin <= endMin
+        ? nowMin >= startMin && nowMin <= endMin
+        : nowMin >= startMin || nowMin <= endMin;
+    if (!inWindow) return;
+    if (Date.now() - lastWaterRemindRef.current < intervalMs) return;
+    lastWaterRemindRef.current = Date.now();
+    playChime(config.sounds, 'notify');
+    triggerHappy(2400);
+    showHud('Hora de tomar agua', undefined, '#2f9bff');
+    pushNotification(
+      'Hidratación',
+      `Toma un sorbo (${config.water_bottle_ml} ml) para tu meta diaria`,
+      'Water'
+    );
   }, [
+    clock24,
+    systemNow,
     config.sounds,
     config.water_bottle_ml,
     config.water_end,
@@ -1047,7 +2069,7 @@ export default function App() {
     triggerHappy,
   ]);
 
-  // Task reminder polling only when pending scheduled tasks exist
+  // Task reminder check fires on exact :00 minute boundary when pending scheduled tasks exist
   const hasPendingReminders = useMemo(
     () => config.tasks.some((t) => Boolean(t.due && !t.d && !t.n)),
     [config.tasks]
@@ -1055,30 +2077,25 @@ export default function App() {
 
   useEffect(() => {
     if (!hasPendingReminders) return;
-    const id = window.setInterval(() => {
-      const now = new Date();
-      const nowIso = `${todayKey()}T${String(now.getHours()).padStart(
-        2,
-        '0'
-      )}:${String(now.getMinutes()).padStart(2, '0')}`;
-      let changed = false;
-      const updated = config.tasks.map((task) => {
-        if (task.due && !task.n && !task.d && task.due <= nowIso) {
-          changed = true;
-          playChime(config.sounds, 'notify');
-          showHud(`Tarea: ${task.t}`, undefined, '#2fb457');
-          pushNotification('Recordatorio de tarea', task.t, 'To-do');
-          triggerHappy(2500);
-          return { ...task, n: true };
-        }
-        return task;
-      });
-      if (changed) {
-        updateConfig({ ...config, tasks: updated });
+    const nowIso = `${systemYmd}T${clock24}`;
+    let changed = false;
+    const updated = config.tasks.map((task) => {
+      if (task.due && !task.n && !task.d && task.due <= nowIso) {
+        changed = true;
+        playChime(config.sounds, 'notify');
+        showHud(`Tarea: ${task.t}`, undefined, '#2fb457');
+        pushNotification('Recordatorio de tarea', task.t, 'To-do');
+        triggerHappy(2500);
+        return { ...task, n: true };
       }
-    }, 20000);
-    return () => window.clearInterval(id);
+      return task;
+    });
+    if (changed) {
+      updateConfig({ ...config, tasks: updated });
+    }
   }, [
+    clock24,
+    systemYmd,
     config,
     hasPendingReminders,
     pushNotification,
@@ -1125,33 +2142,52 @@ export default function App() {
     triggerHappy,
   ]);
 
-  // Active dock pages
-  const enabledPages = useMemo(() => {
-    const list = config.pages.filter((p) => p.on).map((p) => p.id);
-    return list.length > 0 ? list : (['music'] as PageId[]);
-  }, [config.pages]);
 
-  const activePage: PageId =
-    config.last_page === 'chat' || enabledPages.includes(config.last_page)
-      ? config.last_page
-      : enabledPages[0];
 
   const goPage = useCallback(
-    (pid: PageId) => {
+    (pid: PageId, forcedDir?: 1 | -1) => {
       touchActivity();
-      const prevIdx = Math.max(0, enabledPages.indexOf(activePage));
-      const nextIdx = Math.max(0, enabledPages.indexOf(pid));
-      setTabDirection(nextIdx >= prevIdx ? 1 : -1);
-      prevPageIdxRef.current = nextIdx;
-      setNotchVisible(true);
-      setExpandedSynced(true);
-      updateConfig({ ...config, last_page: pid });
-      if (pid === 'chat') {
-        window.setTimeout(() => chatInputRef.current?.focus(), 100);
+      if (closeTimerRef.current) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
       }
+      if (!notchVisible) setNotchVisible(true);
+      if (!expandedRef.current) {
+        setExpandedSynced(true);
+      }
+      if (forcedDir) {
+        setPageSlideDir(forcedDir);
+      } else {
+        const curIdx = enabledPages.indexOf(activePage);
+        const nextIdx = enabledPages.indexOf(pid);
+        if (curIdx >= 0 && nextIdx >= 0 && curIdx !== nextIdx) {
+          setPageSlideDir(nextIdx > curIdx ? 1 : -1);
+        }
+      }
+      const now = Date.now();
+      const recent = [...tabSwitchTimestampsRef.current.filter((t) => now - t < 1400), now];
+      tabSwitchTimestampsRef.current = recent;
+      if (recent.length >= 2 && config.mascot_mode === 'auto' && !player.playing) {
+        triggerMascotBurst('run', 1450);
+      }
+      updateConfig((prev) =>
+        prev.last_page === pid ? prev : { ...prev, last_page: pid }
+      );
     },
-    [activePage, enabledPages, setExpandedSynced, touchActivity, updateConfig, config]
+    [activePage, config.mascot_mode, enabledPages, notchVisible, player.playing, setExpandedSynced, touchActivity, triggerMascotBurst, updateConfig]
   );
+
+  const handlePrevPage = useCallback(() => {
+    const idx = enabledPages.indexOf(activePage);
+    const prevIdx = idx <= 0 ? enabledPages.length - 1 : idx - 1;
+    goPage(enabledPages[prevIdx] || 'music', -1);
+  }, [activePage, enabledPages, goPage]);
+
+  const handleNextPage = useCallback(() => {
+    const idx = enabledPages.indexOf(activePage);
+    const nextIdx = idx < 0 || idx >= enabledPages.length - 1 ? 0 : idx + 1;
+    goPage(enabledPages[nextIdx] || 'music', 1);
+  }, [activePage, enabledPages, goPage]);
 
   // Water handlers
   const handleDrinkWater = () => {
@@ -1161,7 +2197,11 @@ export default function App() {
     const nextMl = baseMl + config.water_bottle_ml;
     const goalMl = Math.max(100, Math.round(config.water_goal_l * 1000));
     updateConfig({ ...config, water_day: today, water_ml: nextMl });
-    triggerHappy(2000);
+    if (config.mascot_mode === 'auto') {
+      triggerMascotBurst(nextMl % 2 === 0 ? 's5_cup_heart' : 's6_bubble_tea', 2200);
+    } else {
+      triggerHappy(2000);
+    }
     playChime(config.sounds, 'click');
     showHud(
       `Water: ${(nextMl / 1000).toFixed(1)} / ${config.water_goal_l.toFixed(1)} L`,
@@ -1210,6 +2250,31 @@ export default function App() {
     playChime(config.sounds, 'click');
   };
 
+  const handleAddTaskForDate = (raw: string, dateYmd: string) => {
+    touchActivity();
+    let clean = raw.trim();
+    if (!clean) return;
+    let timePart = '09:00';
+    const m = clean.match(/\s*@\s*(\d{1,2}):(\d{2})\s*$/);
+    if (m) {
+      const hh = Math.min(23, parseInt(m[1], 10));
+      const mm = Math.min(59, parseInt(m[2], 10));
+      timePart = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      clean = clean.slice(0, m.index).trim();
+    }
+    if (!clean) return;
+    const nextTask: TaskItem = {
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      t: clean,
+      d: false,
+      due: `${dateYmd}T${timePart}`,
+      n: false,
+      created: new Date().toISOString(),
+    };
+    updateConfig({ ...config, tasks: [...config.tasks, nextTask] });
+    playChime(config.sounds, 'click');
+  };
+
   const handleUpdateTask = (id: string, nextTitle: string) => {
     updateConfig({
       ...config,
@@ -1228,7 +2293,8 @@ export default function App() {
     });
     updateConfig({ ...config, tasks: updated });
     if (completed && config.mascot_mode === 'auto') {
-      triggerMascotBurst('playful', 1900);
+      const allDone = updated.length > 0 && updated.every((t) => t.d);
+      triggerMascotBurst(allDone ? 'crown_glow' : 'celebrate_stars', allDone ? 2800 : 2100);
     }
   };
 
@@ -1321,7 +2387,7 @@ export default function App() {
             url: objectUrl,
             previewUrl: file.type.startsWith('image/') ? objectUrl : undefined,
             filePath: nativePath,
-            addedAt: nowClock(),
+            addedAt: formatSystemClock(),
           };
         });
         setShelfItems((prev) => [...added, ...prev]);
@@ -1337,55 +2403,50 @@ export default function App() {
     [goPage, player, showHud, touchActivity, triggerHappy]
   );
 
-  // Speak helper
+  // Speak helper (Microsoft Edge Neural female voice + Web Speech fallback)
   const speakReply = useCallback(
     (text: string, force = false) => {
-      if (
-        (!force && !config.speak) ||
-        typeof window === 'undefined' ||
-        !('speechSynthesis' in window)
-      ) {
-        return;
-      }
-      try {
-        if (speakFallbackTimerRef.current) {
-          window.clearTimeout(speakFallbackTimerRef.current);
-          speakFallbackTimerRef.current = null;
-        }
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = 'es-CL';
-        utter.rate = 1.05;
-        setMascotState('talk');
-        const finishSpeak = () => {
-          if (speakFallbackTimerRef.current) {
-            window.clearTimeout(speakFallbackTimerRef.current);
-            speakFallbackTimerRef.current = null;
-          }
+      if (!force && !config.speak) return;
+      speakNaturalVoice({
+        text,
+        voice: config.voice_id || 'es-CL-CatalinaNeural',
+        rate: '+2%',
+        onStart: () => {
+          setIsSpeaking(true);
+          setMascotState('talk');
+        },
+        onEnd: () => {
+          setIsSpeaking(false);
           setMascotState('idle');
-        };
-        utter.onend = finishSpeak;
-        utter.onerror = finishSpeak;
-        // Safeguard in case Chromium speechSynthesis drops onend
-        const estMs = Math.min(25000, Math.max(3500, text.length * 75));
-        speakFallbackTimerRef.current = window.setTimeout(finishSpeak, estMs);
-        window.speechSynthesis.speak(utter);
-      } catch {
+        },
+      }).catch(() => {
+        setIsSpeaking(false);
         setMascotState('idle');
-      }
+      });
     },
-    [config.speak]
+    [config.speak, config.voice_id]
   );
 
-  // Chat send + local commands + Google Calendar/Gmail commands
+  const handleStopSpeech = useCallback(() => {
+    stopActiveSpeech();
+    setIsSpeaking(false);
+    setMascotState((prev) => (prev === 'talk' ? 'idle' : prev));
+  }, []);
+
+  // Chat send + real Windows 11 Function Calling tools + Google Calendar/Gmail
   const handleSendChat = useCallback(
-    async (rawText: string, attachment: PendingAttachment | null) => {
+    async (
+      rawText: string,
+      attachment: PendingAttachment | null,
+      options?: { fromVoice?: boolean }
+    ) => {
       touchActivity();
+      const shouldSpeak = Boolean(options?.fromVoice || config.speak);
       const userMsg: ChatMessage = {
         id: `msg-${Date.now()}-u`,
         role: 'user',
         text: rawText || (attachment ? `Adjunto: ${attachment.filename}` : ''),
-        ts: nowClock(),
+        ts: formatSystemClock(),
         attachmentName: attachment?.filename,
         attachmentPreview: attachment?.previewUrl,
       };
@@ -1399,12 +2460,14 @@ export default function App() {
           lower === 'borrar chat' ||
           lower === 'limpia el chat')
       ) {
+        stopActiveSpeech();
+        setIsSpeaking(false);
         setMessages([
           {
             id: `msg-${Date.now()}-a`,
             role: 'assistant',
             text: 'Chat limpiado.',
-            ts: nowClock(),
+            ts: formatSystemClock(),
           },
         ]);
         return;
@@ -1414,14 +2477,20 @@ export default function App() {
         !attachment &&
         (lower === 'hora' || lower === 'qué hora es' || lower === 'que hora es')
       ) {
-        const reply = `Son las ${nowClock()} del ${new Date().toLocaleDateString(
+        const currentNow = new Date();
+        const reply = `Son las ${formatSystemClock(currentNow)} del ${currentNow.toLocaleDateString(
           'es-CL'
         )}.`;
         setMessages((prev) => [
           ...prev,
-          { id: `msg-${Date.now()}-a`, role: 'assistant', text: reply, ts: nowClock() },
+          {
+            id: `msg-${Date.now()}-a`,
+            role: 'assistant',
+            text: reply,
+            ts: formatSystemClock(currentNow),
+          },
         ]);
-        speakReply(reply);
+        if (shouldSpeak) speakReply(reply, true);
         return;
       }
 
@@ -1434,15 +2503,18 @@ export default function App() {
           /^(?:gmail|correos?|bandeja)\s*$/i.test(lower))
       ) {
         if (!googleTokenActive) {
+          const msg =
+            'Para consultar o enviar correos primero conecta tu cuenta de Google en Ajustes > Ask AENZORIA.';
           setMessages((prev) => [
             ...prev,
             {
               id: `msg-${Date.now()}-g`,
               role: 'assistant',
-              text: 'Para consultar o enviar correos primero conecta tu cuenta de Google en Ajustes > Ask AENZORIA.',
-              ts: nowClock(),
+              text: msg,
+              ts: formatSystemClock(),
             },
           ]);
+          if (shouldSpeak) speakReply(msg, true);
           return;
         }
         const sendMatch = rawText.match(
@@ -1470,13 +2542,14 @@ export default function App() {
                   .join('\n');
           setMessages((prev) => [
             ...prev,
-            { id: `msg-${Date.now()}-gm`, role: 'assistant', text: reply, ts: nowClock() },
+            { id: `msg-${Date.now()}-gm`, role: 'assistant', text: reply, ts: formatSystemClock() },
           ]);
+          if (shouldSpeak) speakReply(reply, true);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Error de Gmail';
           setMessages((prev) => [
             ...prev,
-            { id: `msg-${Date.now()}-ge`, role: 'assistant', text: msg, ts: nowClock() },
+            { id: `msg-${Date.now()}-ge`, role: 'assistant', text: msg, ts: formatSystemClock() },
           ]);
         }
         return;
@@ -1490,15 +2563,18 @@ export default function App() {
           /^(?:calendario|agenda|eventos)\s*$/i.test(lower))
       ) {
         if (!googleTokenActive) {
+          const msg =
+            'Conecta tu cuenta de Google en Ajustes > Ask AENZORIA para leer o crear eventos de Google Calendar.';
           setMessages((prev) => [
             ...prev,
             {
               id: `msg-${Date.now()}-c`,
               role: 'assistant',
-              text: 'Conecta tu cuenta de Google en Ajustes > Ask AENZORIA para leer o crear eventos de Google Calendar.',
-              ts: nowClock(),
+              text: msg,
+              ts: formatSystemClock(),
             },
           ]);
+          if (shouldSpeak) speakReply(msg, true);
           return;
         }
         try {
@@ -1515,23 +2591,24 @@ export default function App() {
                   .join('\n');
           setMessages((prev) => [
             ...prev,
-            { id: `msg-${Date.now()}-ce`, role: 'assistant', text: reply, ts: nowClock() },
+            { id: `msg-${Date.now()}-ce`, role: 'assistant', text: reply, ts: formatSystemClock() },
           ]);
+          if (shouldSpeak) speakReply(reply, true);
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Error de Calendar';
           setMessages((prev) => [
             ...prev,
-            { id: `msg-${Date.now()}-ce2`, role: 'assistant', text: msg, ts: nowClock() },
+            { id: `msg-${Date.now()}-ce2`, role: 'assistant', text: msg, ts: formatSystemClock() },
           ]);
         }
         return;
       }
 
-      // Spotify search & play command: "pon <cancion> en spotify"
+      // Fast-path Spotify OAuth search & play when already connected
       const spotifyCmdMatch = rawText.match(
         /^(?:pon|reproduce|escuchar|toca|busca)\s+(.+?)\s+en\s+spotify\s*$/i
       );
-      if (!attachment && spotifyCmdMatch) {
+      if (!attachment && spotifyCmdMatch && player.spotifyConnected) {
         const songQuery = spotifyCmdMatch[1].trim();
         try {
           const hit = await searchAndPlaySpotify(songQuery);
@@ -1541,306 +2618,15 @@ export default function App() {
             const reply = `Reproduciendo en Spotify: ${hit.title} — ${hit.artist}`;
             setMessages((prev) => [
               ...prev,
-              { id: `msg-${Date.now()}-sp`, role: 'assistant', text: reply, ts: nowClock() },
+              { id: `msg-${Date.now()}-sp`, role: 'assistant', text: reply, ts: formatSystemClock() },
             ]);
             showHud(`${hit.title} · ${hit.artist}`, undefined, '#1db954');
-            speakReply(reply);
-          } else {
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: `msg-${Date.now()}-sp0`,
-                role: 'assistant',
-                text: `No encontré "${songQuery}" en Spotify.`,
-                ts: nowClock(),
-              },
-            ]);
+            if (shouldSpeak) speakReply(reply, true);
+            return;
           }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Error de Spotify.';
-          setMessages((prev) => [
-            ...prev,
-            { id: `msg-${Date.now()}-spe`, role: 'assistant', text: msg, ts: nowClock() },
-          ]);
+        } catch {
+          // fall through to Gemini agent + Windows Spotify URI handler
         }
-        return;
-      }
-
-      // Direct Windows Media / SMTC controls from chat
-      if (
-        !attachment &&
-        /^(pausa|pausar|pause|play|reproduce|reanuda)( la)?( m[úu]sica)?$/i.test(
-          lower
-        )
-      ) {
-        player.togglePlay();
-        const reply = player.playing
-          ? 'Música pausada.'
-          : 'Reproduciendo música.';
-        setMessages((prev) => [
-          ...prev,
-          { id: `msg-${Date.now()}-mc`, role: 'assistant', text: reply, ts: nowClock() },
-        ]);
-        return;
-      }
-
-      if (
-        !attachment &&
-        /^(siguiente|next|siguiente canci[óo]n|otra canci[óo]n)$/i.test(lower)
-      ) {
-        player.nextTrack();
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `msg-${Date.now()}-mn`,
-            role: 'assistant',
-            text: 'Saltando a la siguiente canción.',
-            ts: nowClock(),
-          },
-        ]);
-        return;
-      }
-
-      if (
-        !attachment &&
-        /^(anterior|prev|previous|canci[óo]n anterior)$/i.test(lower)
-      ) {
-        player.prevTrack();
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `msg-${Date.now()}-mp`,
-            role: 'assistant',
-            text: 'Volviendo a la canción anterior.',
-            ts: nowClock(),
-          },
-        ]);
-        return;
-      }
-
-      // Windows Hardware Controls from Chat (Volume, Brightness, Wi-Fi, Bluetooth)
-      const volMatch = lower.match(
-        /(?:pon|cambia|ajusta|deja)?\s*(?:el\s+)?volumen\s+(?:al?|en)\s+(\d{1,3})\s*%?/i
-      );
-      if (!attachment && volMatch && window.aenzoriaElectron?.setSystemVolume) {
-        const pct = Math.max(0, Math.min(100, parseInt(volMatch[1], 10)));
-        window.aenzoriaElectron.setSystemVolume(pct).catch(() => {});
-        const reply = `Volumen maestro ajustado al ${pct}%.`;
-        setMessages((prev) => [
-          ...prev,
-          { id: `msg-${Date.now()}-vol`, role: 'assistant', text: reply, ts: nowClock() },
-        ]);
-        return;
-      }
-
-      if (
-        !attachment &&
-        /^(silencia|silenciar|mute|quita el sonido|apaga el sonido)$/i.test(lower) &&
-        window.aenzoriaElectron?.toggleSystemMute
-      ) {
-        window.aenzoriaElectron.toggleSystemMute(true).catch(() => {});
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `msg-${Date.now()}-mut`,
-            role: 'assistant',
-            text: 'Audio del PC silenciado.',
-            ts: nowClock(),
-          },
-        ]);
-        return;
-      }
-
-      const brightMatch = lower.match(
-        /(?:pon|cambia|ajusta|deja)?\s*(?:el\s+)?brillo\s+(?:al?|en)\s+(\d{1,3})\s*%?/i
-      );
-      if (
-        !attachment &&
-        brightMatch &&
-        window.aenzoriaElectron?.setSystemBrightness
-      ) {
-        const pct = Math.max(0, Math.min(100, parseInt(brightMatch[1], 10)));
-        window.aenzoriaElectron.setSystemBrightness(pct).catch(() => {});
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `msg-${Date.now()}-bri`,
-            role: 'assistant',
-            text: `Brillo de pantalla ajustado al ${pct}%.`,
-            ts: nowClock(),
-          },
-        ]);
-        return;
-      }
-
-      if (
-        !attachment &&
-        /^(enciende|activa|apaga|desactiva)\s+(el\s+)?(wi-?fi|wlan|bluetooth)$/i.test(
-          lower
-        )
-      ) {
-        const enable = /^(enciende|activa)/i.test(lower);
-        const isWifi = /wi-?fi|wlan/i.test(lower);
-        if (isWifi && window.aenzoriaElectron?.toggleWifi) {
-          window.aenzoriaElectron.toggleWifi(enable).catch(() => {});
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `msg-${Date.now()}-wf`,
-              role: 'assistant',
-              text: enable ? 'Activando adaptador Wi-Fi' : 'Desactivando Wi-Fi',
-              ts: nowClock(),
-            },
-          ]);
-          return;
-        }
-        if (!isWifi && window.aenzoriaElectron?.toggleBluetooth) {
-          window.aenzoriaElectron.toggleBluetooth(enable).catch(() => {});
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `msg-${Date.now()}-bt`,
-              role: 'assistant',
-              text: enable ? 'Activando Bluetooth' : 'Desactivando Bluetooth',
-              ts: nowClock(),
-            },
-          ]);
-          return;
-        }
-      }
-
-      // Allow-listed Windows App Launcher commands
-      type LaunchAppKey =
-        | 'calculator'
-        | 'notepad'
-        | 'explorer'
-        | 'paint'
-        | 'taskmgr'
-        | 'terminal'
-        | 'spotify'
-        | 'settings';
-      const launchPatterns: Array<{
-        re: RegExp;
-        key: LaunchAppKey;
-        label: string;
-      }> = [
-        {
-          re: /^(?:abre|abrir|lanza|ejecuta)\s+(?:la\s+)?calculadora$/i,
-          key: 'calculator',
-          label: 'Calculadora',
-        },
-        {
-          re: /^(?:abre|abrir|lanza|ejecuta)\s+(?:el\s+)?(?:bloc de notas|notepad)$/i,
-          key: 'notepad',
-          label: 'Bloc de notas',
-        },
-        {
-          re: /^(?:abre|abrir|lanza|ejecuta)\s+(?:el\s+)?explorador(?:\s+de\s+archivos)?$/i,
-          key: 'explorer',
-          label: 'Explorador de archivos',
-        },
-        {
-          re: /^(?:abre|abrir|lanza|ejecuta)\s+(?:el\s+)?paint$/i,
-          key: 'paint',
-          label: 'Paint',
-        },
-        {
-          re: /^(?:abre|abrir|lanza|ejecuta)\s+(?:el\s+)?administrador de tareas$/i,
-          key: 'taskmgr',
-          label: 'Administrador de tareas',
-        },
-        {
-          re: /^(?:abre|abrir|lanza|ejecuta)\s+(?:la\s+)?(?:terminal|consola|cmd)$/i,
-          key: 'terminal',
-          label: 'Terminal',
-        },
-        {
-          re: /^(?:abre|abrir|pon|inicia)\s+spotify$/i,
-          key: 'spotify',
-          label: 'Spotify',
-        },
-        {
-          re: /^(?:abre|abrir)\s+(?:la\s+)?configuraci[óo]n(?:\s+de\s+windows)?$/i,
-          key: 'settings',
-          label: 'Configuración de Windows',
-        },
-      ];
-      const launchHit = !attachment
-        ? launchPatterns.find((p) => p.re.test(lower))
-        : undefined;
-      if (launchHit) {
-        let launched = false;
-        if (window.aenzoriaElectron?.launchApp) {
-          launched = await window.aenzoriaElectron
-            .launchApp(launchHit.key)
-            .catch(() => false);
-        }
-        if (!launched && launchHit.key === 'spotify') {
-          launched = await player.openSpotify().catch(() => false);
-        }
-        const reply = launched
-          ? `Abriendo ${launchHit.label}.`
-          : window.aenzoriaElectron?.isElectron
-          ? `No se pudo abrir ${launchHit.label}.`
-          : `Comando "${launchHit.label}" disponible en la app de escritorio Windows (Electron).`;
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `msg-${Date.now()}-app`,
-            role: 'assistant',
-            text: reply,
-            ts: nowClock(),
-          },
-        ]);
-        if (launched) triggerHappy(1800);
-        speakReply(reply);
-        return;
-      }
-
-      if (!attachment && /^(estado del pc|estado)$/.test(lower)) {
-        const goalMl = Math.round(config.water_goal_l * 1000);
-        const reply = [
-          `CPU lógica: ${navigator.hardwareConcurrency || '—'} núcleos`,
-          systemHardware?.power
-            ? systemHardware.power.hasBattery
-              ? `Batería: ${systemHardware.power.percent}% (${systemHardware.power.charging ? 'Cargando' : 'En batería'})`
-              : 'Energía: Corriente AC conectada'
-            : batteryPct !== null
-            ? `Batería: ${batteryPct}%`
-            : null,
-          `Volumen: ${systemAudio.muted ? 'Silenciado' : `${systemAudio.volume}%`}`,
-          systemHardware?.brightness.supported
-            ? `Brillo: ${systemHardware.brightness.value}%`
-            : null,
-          systemHardware?.wifi
-            ? `Wi-Fi: ${
-                systemHardware.wifi.connected
-                  ? `${systemHardware.wifi.ssid} (${systemHardware.wifi.signal}%)`
-                  : systemHardware.wifi.enabled
-                  ? 'Encendido (sin red)'
-                  : 'Apagado'
-              }`
-            : `Internet: ${navigator.onLine ? 'conectado' : 'sin conexión'}`,
-          systemHardware?.lan
-            ? `LAN / Ethernet: ${
-                systemHardware.lan.connected
-                  ? `${systemHardware.lan.ip} (${systemHardware.lan.speedMbps} Mbps)`
-                  : 'Desconectado'
-              }`
-            : null,
-          systemHardware?.bluetooth.supported
-            ? `Bluetooth: ${systemHardware.bluetooth.enabled ? 'Activo' : 'Apagado'}`
-            : null,
-          `Agua hoy: ${(config.water_ml / 1000).toFixed(1)} / ${(goalMl / 1000).toFixed(1)} L`,
-          `Tareas pendientes: ${config.tasks.filter((t) => !t.d).length}`,
-        ]
-          .filter(Boolean)
-          .join('\n');
-        setMessages((prev) => [
-          ...prev,
-          { id: `msg-${Date.now()}-a`, role: 'assistant', text: reply, ts: nowClock() },
-        ]);
-        return;
       }
 
       // Enrich "planifica mi día" with real tasks + Google Calendar events
@@ -1859,7 +2645,7 @@ export default function App() {
         outgoingMessage = [
           rawText,
           '',
-          `Contexto real de hoy (${nowClock()}):`,
+          `Contexto real de hoy (${formatSystemClock()}):`,
           `Tareas pendientes (${pendingTasks.length}):`,
           pendingTasks.length
             ? pendingTasks.join('\n')
@@ -1872,17 +2658,133 @@ export default function App() {
         ].join('\n');
       }
 
-      // Gemini API real-time streaming call (SSE on Web, IPC stream on Desktop)
+      const executeAgentUiActions = async (
+        actions?: Array<Record<string, unknown>>
+      ) => {
+        if (!Array.isArray(actions) || actions.length === 0) return;
+        for (const act of actions) {
+          const type = String(act.type || '');
+          if (type === 'spotify_search_play') {
+            const q = String(act.query || '').trim();
+            if (q && player.spotifyConnected) {
+              try {
+                const hit = await searchAndPlaySpotify(q);
+                if (hit) {
+                  player.triggerSpotifyRefresh();
+                  triggerMascotBurst('music', 2800);
+                  showHud(`${hit.title} · ${hit.artist}`, undefined, '#1db954');
+                }
+              } catch {
+                // Spotify URI fallback was already triggered by main.cjs
+              }
+            } else {
+              triggerMascotBurst('music', 2400);
+            }
+          } else if (type === 'media_play') {
+            if (!player.playing) player.togglePlay();
+            triggerMascotBurst('music', 2200);
+          } else if (type === 'smtc_control') {
+            const cmd = String(act.command || '');
+            if (!window.aenzoriaElectron?.smtcControl) {
+              if (cmd === 'playPause' || cmd === 'play' || cmd === 'pause') {
+                player.togglePlay();
+              } else if (cmd === 'next') {
+                player.nextTrack();
+              } else if (cmd === 'prev') {
+                player.prevTrack();
+              }
+            }
+          } else if (type === 'open_url') {
+            const url = String(act.url || '');
+            if (url && /^https?:\/\//i.test(url) && !window.aenzoriaElectron?.openExternal) {
+              const a = document.createElement('a');
+              a.href = url;
+              a.target = '_blank';
+              a.rel = 'noopener noreferrer';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            }
+          } else if (type === 'add_task') {
+            const title = String(act.title || '').trim();
+            const due = String(act.dueOrTime || '').trim();
+            const timeSuffix = /^\d{1,2}:\d{2}$/.test(due) ? ` @${due}` : '';
+            if (title) {
+              handleAddTask(`${title}${timeSuffix}`);
+              showHud(`Tarea añadida: ${title}`, undefined, '#22C55E');
+            }
+          } else if (type === 'toggle_task') {
+            const needle = String(act.title || '').trim().toLowerCase();
+            if (needle) {
+              const match =
+                config.tasks.find(
+                  (t) => !t.d && t.t.toLowerCase().includes(needle)
+                ) ||
+                config.tasks.find((t) => t.t.toLowerCase().includes(needle));
+              if (match) {
+                handleToggleTask(match.id);
+                showHud(
+                  match.d
+                    ? `Tarea reabierta: ${match.t}`
+                    : `Tarea completada: ${match.t}`,
+                  undefined,
+                  '#22C55E'
+                );
+              }
+            }
+          } else if (type === 'add_event') {
+            const title = String(act.title || '').trim();
+            const due = String(act.dueOrTime || '').trim();
+            const timeSuffix = /^\d{1,2}:\d{2}$/.test(due) ? ` @${due}` : '';
+            if (title) {
+              handleAddTask(`${title}${timeSuffix}`);
+              showHud(`Agendado: ${title}`, undefined, '#3B82F6');
+            }
+          } else if (type === 'start_pomodoro') {
+            const mins = Number(act.minutes || 0);
+            if (Number.isFinite(mins) && mins >= 1 && mins <= 120) {
+              updateConfig((prev) => ({ ...prev, pomo_work: Math.round(mins) }));
+              setPomoLeft(Math.round(mins) * 60);
+            }
+            setPomoIsBreak(false);
+            setPomoRunning(true);
+            showHud('Pomodoro iniciado', undefined, '#FF9F1C');
+          } else if (type === 'open_ocr') {
+            openOcrWithCapture();
+          } else if (type === 'go_page') {
+            const p = String(act.page || 'chat') as PageId;
+            if (p in PAGES_META) goPage(p);
+          }
+        }
+      };
+
+      // Gemini API Agent Call (IPC on Desktop dev/prod with full Win11 tools, SSE on Web)
       chatAbortRef.current?.abort();
       const abortController = new AbortController();
       chatAbortRef.current = abortController;
       setIsGenerating(true);
       setMascotState('think');
-      setTypingText(`${config.name} está pensando`);
+      if (
+        config.mascot_mode === 'auto' &&
+        config.mascot_react_work &&
+        /\b(busca|buscar|investiga|traduc|translate|search|espacio|explora)\b/i.test(lower)
+      ) {
+        triggerMascotBurst('astronaut', 2600);
+      }
+      setTypingText(`${config.name} está pensando...`);
       const assistantMsgId = `msg-${Date.now()}-a`;
       let bubbleCreated = false;
       let accumulated = '';
       let streamError = '';
+      let returnedActions: Array<Record<string, unknown>> = [];
+      let returnedConfirmation: {
+        token: string;
+        action: string;
+        target?: string;
+        title: string;
+        description: string;
+        confirmLabel: string;
+      } | null = null;
 
       const upsertAssistantBubble = (nextText: string) => {
         if (!bubbleCreated) {
@@ -1895,7 +2797,7 @@ export default function App() {
               id: assistantMsgId,
               role: 'assistant',
               text: nextText,
-              ts: nowClock(),
+              ts: formatSystemClock(),
             },
           ]);
         } else {
@@ -1908,10 +2810,14 @@ export default function App() {
       };
 
       try {
-        const pendingTasksCount = config.tasks.filter((t) => !t.d).length;
+        const pendingTasks = config.tasks.filter((t) => !t.d);
+        const pendingTaskNames = pendingTasks
+          .slice(0, 6)
+          .map((t) => t.t)
+          .join(', ');
         const liveContextParts = [
-          `Hora: ${nowClock()}`,
-          `Tareas pendientes: ${pendingTasksCount}`,
+          `Hora: ${formatSystemClock()}`,
+          `Tareas pendientes: ${pendingTasks.length}${pendingTaskNames ? ` (${pendingTaskNames})` : ''}`,
           `Agua: ${(config.water_ml / 1000).toFixed(1)}/${config.water_goal_l.toFixed(1)}L`,
           player.track
             ? `Música (${player.playing ? 'sonando' : 'pausada'}): ${player.track.title} - ${player.track.artist}`
@@ -1919,15 +2825,27 @@ export default function App() {
           systemHardware?.power?.hasBattery
             ? `Batería: ${systemHardware.power.percent}%`
             : null,
+          `Volumen: ${systemAudio.muted ? 'Silenciado' : `${systemAudio.volume}%`}`,
+          systemHardware?.brightness?.supported
+            ? `Brillo: ${systemHardware.brightness.value}%`
+            : null,
         ].filter(Boolean);
 
         const chatPayload = {
-          history: messages.map((m) => ({ role: m.role, text: m.text })),
+          history: messages
+            .filter((m) => m.text.trim())
+            .slice(-10)
+            .map((m) => ({ role: m.role, text: m.text })),
           message: outgoingMessage,
           tone: config.tone,
           name: config.name,
           extra: config.extra,
           contextNote: liveContextParts.join(' · '),
+          spotifyConnected: player.spotifyConnected,
+          hasMediaSession: Boolean(
+            player.track || player.smtcSpotifyActive || player.smtcChromeActive
+          ),
+          systemVolume: systemAudio.volume,
           attachment: attachment
             ? {
                 filename: attachment.filename,
@@ -1938,10 +2856,7 @@ export default function App() {
             : null,
         };
 
-        const isFileProtocol =
-          typeof window !== 'undefined' && window.location.protocol === 'file:';
-
-        if (isFileProtocol && window.aenzoriaElectron?.aiChatStream) {
+        if (window.aenzoriaElectron?.aiChatStream) {
           const streamId = `s-${Date.now()}`;
           const unsub = window.aenzoriaElectron.onAiChatChunk?.((ev) => {
             if (abortController.signal.aborted) return;
@@ -1957,13 +2872,17 @@ export default function App() {
             });
             if (res.error) streamError = res.error;
             else if (res.reply && !accumulated) accumulated = res.reply;
+            if (Array.isArray(res.uiActions)) returnedActions = res.uiActions;
+            if (res.pendingConfirmation) returnedConfirmation = res.pendingConfirmation;
           } finally {
             unsub?.();
           }
-        } else if (isFileProtocol && window.aenzoriaElectron?.aiChat) {
+        } else if (window.aenzoriaElectron?.aiChat) {
           const data = await window.aenzoriaElectron.aiChat(chatPayload);
           if (data.error) streamError = data.error;
           else accumulated = data.reply || '';
+          if (Array.isArray(data.uiActions)) returnedActions = data.uiActions;
+          if (data.pendingConfirmation) returnedConfirmation = data.pendingConfirmation;
         } else {
           const res = await fetch('/api/chat/stream', {
             method: 'POST',
@@ -1994,12 +2913,16 @@ export default function App() {
                     chunk?: string;
                     error?: string;
                     done?: boolean;
+                    uiActions?: Array<Record<string, unknown>>;
                   };
                   if (parsed.chunk) {
                     accumulated += parsed.chunk;
                     upsertAssistantBubble(accumulated);
                   } else if (parsed.error) {
                     streamError = parsed.error;
+                  }
+                  if (Array.isArray(parsed.uiActions)) {
+                    returnedActions = parsed.uiActions;
                   }
                 } catch {
                   // ignore malformed SSE chunk
@@ -2012,9 +2935,11 @@ export default function App() {
               const data = JSON.parse(rawBody) as {
                 reply?: string;
                 error?: string;
+                uiActions?: Array<Record<string, unknown>>;
               };
               if (data.error) streamError = data.error;
               else accumulated = data.reply || '';
+              if (Array.isArray(data.uiActions)) returnedActions = data.uiActions;
             } catch {
               streamError = res.ok
                 ? 'Respuesta inesperada del servidor de IA.'
@@ -2030,6 +2955,38 @@ export default function App() {
           return;
         }
 
+        await executeAgentUiActions(returnedActions);
+
+        if (returnedConfirmation) {
+          const conf = returnedConfirmation;
+          setPendingWorkspaceAction({
+            title: conf.title,
+            subtitle: 'Confirmación de seguridad · Windows 11',
+            description: conf.description,
+            confirmLabel: conf.confirmLabel,
+            danger: true,
+            onConfirm: async () => {
+              const res = await window.aenzoriaElectron?.executeConfirmedAction?.(
+                conf.token
+              );
+              const note = res?.ok
+                ? res.message || 'Acción ejecutada.'
+                : res?.error || 'No se pudo completar la acción.';
+              showHud(note, undefined, res?.ok ? '#22C55E' : '#ef4444');
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: `msg-${Date.now()}-conf`,
+                  role: 'assistant',
+                  text: note,
+                  ts: formatSystemClock(),
+                },
+              ]);
+              if (shouldSpeak) speakReply(note, true);
+            },
+          });
+        }
+
         const finalText =
           accumulated.trim() ||
           streamError ||
@@ -2037,12 +2994,14 @@ export default function App() {
         upsertAssistantBubble(finalText);
 
         if (accumulated.trim()) {
-          if (config.mascot_react_work) {
-            triggerMascotBurst('idea', 2800);
+          if (returnedActions.some((a) => String(a.type).includes('spotify') || String(a.type).includes('media'))) {
+            triggerMascotBurst('music', 2500);
+          } else if (config.mascot_react_work) {
+            triggerMascotBurst('read_idea', 2400);
           } else {
             triggerHappy(1600);
           }
-          speakReply(finalText);
+          if (shouldSpeak) speakReply(finalText, true);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -2060,15 +3019,15 @@ export default function App() {
         }
         setIsGenerating(false);
         setTypingText('');
-        if (!(config.speak && accumulated.trim())) {
+        if (!(shouldSpeak && accumulated.trim())) {
           setMascotState('idle');
         }
       }
     },
     [
-      batteryPct,
       calendarEvents,
       config.extra,
+      config.mascot_mode,
       config.mascot_react_work,
       config.name,
       config.speak,
@@ -2076,9 +3035,13 @@ export default function App() {
       config.tone,
       config.water_goal_l,
       config.water_ml,
+      goPage,
       googleTokenActive,
+      handleAddTask,
       messages,
+      openOcrWithCapture,
       player,
+      showHud,
       speakReply,
       systemAudio.muted,
       systemAudio.volume,
@@ -2086,12 +3049,15 @@ export default function App() {
       touchActivity,
       triggerHappy,
       triggerMascotBurst,
+      updateConfig,
     ]
   );
 
   const handleStopGeneration = useCallback(() => {
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
+    stopActiveSpeech();
+    setIsSpeaking(false);
     setIsGenerating(false);
     setTypingText('');
     setMascotState('idle');
@@ -2114,9 +3080,186 @@ export default function App() {
     }, 20);
   }, [handleSendChat, isGenerating, messages]);
 
-  // Voice dictation (Web Speech API)
-  const handleMicClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
+  // Voice dictation: Web Speech API + MediaRecorder Gemini Transcription Fallback
+  const startAudioRecorderDictation = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showHud('Micrófono no disponible en este equipo', undefined, '#f5a623');
+      setListening(false);
+      setTypingText('');
+      setMascotState('idle');
+      return;
+    }
+
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let meterTimer: number | null = null;
+    let maxTimer: number | null = null;
+    let stopped = false;
+
+    try {
+      stopActiveSpeech();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeCandidate = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : '';
+      const recorder = mimeCandidate
+        ? new MediaRecorder(stream, { mimeType: mimeCandidate })
+        : new MediaRecorder(stream);
+      const chunks: BlobPart[] = [];
+
+      const cleanupStreams = () => {
+        if (meterTimer !== null) {
+          window.clearInterval(meterTimer);
+          meterTimer = null;
+        }
+        if (maxTimer !== null) {
+          window.clearTimeout(maxTimer);
+          maxTimer = null;
+        }
+        stream?.getTracks().forEach((t) => t.stop());
+        audioCtx?.close().catch(() => {});
+      };
+
+      const finishRecording = () => {
+        if (stopped) return;
+        stopped = true;
+        voiceRecAbortRef.current = null;
+        if (recorder.state !== 'inactive') {
+          try {
+            recorder.stop();
+          } catch {
+            cleanupStreams();
+          }
+        } else {
+          cleanupStreams();
+        }
+      };
+
+      voiceRecAbortRef.current = finishRecording;
+      setListening(true);
+      setMascotState('think');
+      setTypingText('Escuchando voz');
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        cleanupStreams();
+        setListening(false);
+        const blob = new Blob(chunks, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        if (blob.size < 600) {
+          setTypingText('');
+          setMascotState('idle');
+          return;
+        }
+        setTypingText('Transcribiendo');
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const s = String(reader.result || '');
+              resolve(s.includes(',') ? s.split(',')[1] : s);
+            };
+            reader.onerror = () => reject(new Error('No se pudo leer el audio'));
+            reader.readAsDataURL(blob);
+          });
+          let transcript = '';
+          if (window.aenzoriaElectron?.aiTranscribe) {
+            const res = await window.aenzoriaElectron.aiTranscribe({
+              audioBase64: base64,
+              mimeType: blob.type || 'audio/webm',
+            });
+            transcript = res?.text?.trim() || '';
+          } else {
+            const r = await fetch('/api/transcribe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioBase64: base64,
+                mimeType: blob.type || 'audio/webm',
+              }),
+            });
+            const data = (await r.json()) as { text?: string };
+            transcript = data?.text?.trim() || '';
+          }
+          if (transcript) {
+            goPage('chat');
+            handleSendChat(transcript, null, { fromVoice: true });
+          } else {
+            setTypingText('');
+            setMascotState('idle');
+          }
+        } catch {
+          setTypingText('');
+          setMascotState('idle');
+          showHud('No se pudo transcribir la voz', undefined, '#f5a623');
+        }
+      };
+
+      // Voice activity auto-stop on silence after speech starts
+      try {
+        audioCtx = new AudioContext();
+        const src = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        src.connect(analyser);
+        const buf = new Uint8Array(analyser.fftSize);
+        let heardSpeech = false;
+        let lastLoudAt = Date.now();
+        meterTimer = window.setInterval(() => {
+          analyser.getByteTimeDomainData(buf);
+          let peak = 0;
+          for (let i = 0; i < buf.length; i += 1) {
+            const d = Math.abs(buf[i] - 128);
+            if (d > peak) peak = d;
+          }
+          if (peak > 10) {
+            heardSpeech = true;
+            lastLoudAt = Date.now();
+          } else if (heardSpeech && Date.now() - lastLoudAt > 1150) {
+            finishRecording();
+          }
+        }, 120);
+      } catch {
+        // continue with maxTimer only
+      }
+
+      maxTimer = window.setTimeout(finishRecording, 8000);
+      recorder.start();
+    } catch {
+      stream?.getTracks().forEach((t) => t.stop());
+      setListening(false);
+      setTypingText('');
+      setMascotState('idle');
+      showHud('No se pudo acceder al micrófono', undefined, '#f5a623');
+    }
+  }, [goPage, handleSendChat, showHud]);
+
+  const handleMicClick = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (listening && voiceRecAbortRef.current) {
+      voiceRecAbortRef.current();
+      return;
+    }
+
+    stopActiveSpeech();
+    setIsSpeaking(false);
+
+    // En Electron Chromium no dispone del servicio propietario de Google SpeechRecognition:
+    // usar captura directa con permisos autoaprobados + Gemini Audio Transcription al instante.
+    if (
+      window.aenzoriaElectron?.isElectron &&
+      typeof navigator.mediaDevices?.getUserMedia === 'function'
+    ) {
+      startAudioRecorderDictation();
+      return;
+    }
+
     const SpeechRec =
       (
         window as unknown as {
@@ -2124,20 +3267,22 @@ export default function App() {
             lang: string;
             interimResults: boolean;
             onresult: (ev: {
-              results: ArrayLike<ArrayLike<{ transcript: string }>>;
+              results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>;
             }) => void;
-            onerror: () => void;
+            onerror: (ev: { error?: string }) => void;
             onend: () => void;
+            stop?: () => void;
             start: () => void;
           };
           webkitSpeechRecognition?: new () => {
             lang: string;
             interimResults: boolean;
             onresult: (ev: {
-              results: ArrayLike<ArrayLike<{ transcript: string }>>;
+              results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>;
             }) => void;
-            onerror: () => void;
+            onerror: (ev: { error?: string }) => void;
             onend: () => void;
+            stop?: () => void;
             start: () => void;
           };
         }
@@ -2148,49 +3293,83 @@ export default function App() {
             lang: string;
             interimResults: boolean;
             onresult: (ev: {
-              results: ArrayLike<ArrayLike<{ transcript: string }>>;
+              results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>;
             }) => void;
-            onerror: () => void;
+            onerror: (ev: { error?: string }) => void;
             onend: () => void;
+            stop?: () => void;
             start: () => void;
           };
         }
       ).webkitSpeechRecognition;
 
     if (!SpeechRec) {
-      showHud(
-        'Dictado por voz no compatible en este navegador',
-        undefined,
-        '#f5a623'
-      );
+      startAudioRecorderDictation();
       return;
     }
 
     try {
       const rec = new SpeechRec();
       rec.lang = 'es-CL';
-      rec.interimResults = false;
+      rec.interimResults = true;
       let captured = false;
+      let latestTranscript = '';
+      let switchedToFallback = false;
+
+      voiceRecAbortRef.current = () => {
+        try {
+          rec.stop?.();
+        } catch {
+          // ignore
+        }
+      };
+
       setListening(true);
       setMascotState('think');
       setTypingText('Escuchando');
       rec.onresult = (ev) => {
-        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
-        if (transcript) {
+        const resLen = ev.results?.length || 0;
+        if (!resLen) return;
+        const last = ev.results[resLen - 1];
+        const t = last?.[0]?.transcript?.trim() || '';
+        if (t) {
+          latestTranscript = t;
+          setTypingText(`Escuchando: ${t.slice(0, 40)}`);
+        }
+        if (last?.isFinal && t) {
           captured = true;
           goPage('chat');
-          handleSendChat(transcript, null);
+          handleSendChat(t, null, { fromVoice: true });
         }
       };
-      rec.onerror = () => {
+      rec.onerror = (ev) => {
+        const errCode = String(ev?.error || '');
+        if (
+          !captured &&
+          (errCode === 'network' || errCode === 'service-not-allowed')
+        ) {
+          switchedToFallback = true;
+          voiceRecAbortRef.current = null;
+          startAudioRecorderDictation();
+          return;
+        }
         setListening(false);
+        voiceRecAbortRef.current = null;
         if (!captured) {
           setMascotState('idle');
           setTypingText('');
         }
       };
       rec.onend = () => {
+        if (switchedToFallback) return;
+        voiceRecAbortRef.current = null;
         setListening(false);
+        if (!captured && latestTranscript) {
+          captured = true;
+          goPage('chat');
+          handleSendChat(latestTranscript, null, { fromVoice: true });
+          return;
+        }
         if (!captured) {
           setTypingText('');
           setMascotState('idle');
@@ -2198,20 +3377,23 @@ export default function App() {
       };
       rec.start();
     } catch {
-      setListening(false);
+      startAudioRecorderDictation();
     }
   };
 
-  // Compute dynamic compact ring state
+  // Compute dynamic compact ring state (syncs with live battery, music, pomo & accent)
   const ringState = useMemo(() => {
     const mode = config.ring_mode;
+    const ringAccent = config.accent || '#7c5cff';
+    const hasBat = effectivePower ? Boolean(effectivePower.hasBattery) : true;
     const pick = () => {
       if (mode === 'Water') return 'water';
       if (mode === 'To-do') return 'todo';
       if (mode === 'Off') return 'off';
       if (pomoRunning) return 'pomo';
       if (player.playing && player.durationSec > 0) return 'music';
-      if (config.water_on || config.water_ml > 0) return 'water';
+      if (hasBat) return 'battery';
+      if (config.water_ml > 0) return 'water';
       if (config.tasks.length > 0) return 'todo';
       return 'battery';
     };
@@ -2219,7 +3401,7 @@ export default function App() {
     if (kind === 'music') {
       return {
         value: player.positionSec / Math.max(1, player.durationSec),
-        color: '#ff4d6d',
+        color: ringAccent,
       };
     }
     if (kind === 'pomo') {
@@ -2231,33 +3413,42 @@ export default function App() {
           : config.pomo_work) * 60;
       return {
         value: 1 - pomoLeft / Math.max(1, tot),
-        color: pomoIsBreak ? '#20b2a0' : '#8a6cf0',
+        color: ringAccent,
       };
     }
     if (kind === 'water') {
       const goalMl = Math.max(100, Math.round(config.water_goal_l * 1000));
       return {
         value: config.water_ml / goalMl,
-        color: '#2f9bff',
+        color: ringAccent,
       };
     }
     if (kind === 'todo') {
       const done = config.tasks.filter((t) => t.d).length;
       return {
         value: config.tasks.length ? done / config.tasks.length : 0,
-        color: '#2fb457',
+        color: ringAccent,
       };
     }
     if (kind === 'battery') {
-      const pct = batteryPct ?? 100;
+      const pct = batteryPct ?? batteryMeta.percent;
       return {
         value: pct / 100,
-        color: pct > 20 ? '#34c759' : '#f0a030',
+        color:
+          batteryMeta.isPlugged || batteryMeta.isCharging
+            ? '#22c55e'
+            : pct <= 20
+            ? '#ef4444'
+            : '#22d3ee',
       };
     }
-    return { value: 0, color: '#555555' };
+    return { value: 0, color: ringAccent };
   }, [
+    batteryMeta.isCharging,
+    batteryMeta.isPlugged,
+    batteryMeta.percent,
     batteryPct,
+    config.accent,
     config.pomo_break,
     config.pomo_long,
     config.pomo_work,
@@ -2265,7 +3456,7 @@ export default function App() {
     config.tasks,
     config.water_goal_l,
     config.water_ml,
-    config.water_on,
+    effectivePower,
     player.durationSec,
     player.playing,
     player.positionSec,
@@ -2276,66 +3467,344 @@ export default function App() {
   ]);
 
 
-  // Smart Auto / Fixed Mascot Pose Resolver
+  // Spontaneous gentle pose rotation during extended idle stillness (time-of-day, weather & fantasy rotation)
+  useEffect(() => {
+    if (
+      config.mascot_mode !== 'auto' ||
+      !config.animate ||
+      !effectiveNotchVisible ||
+      mascotSleeping ||
+      nightMode ||
+      player.playing ||
+      pomoRunning ||
+      mascotState !== 'idle' ||
+      notchHovered ||
+      expanded ||
+      mascotBurstPose
+    ) {
+      return;
+    }
+    const hr = new Date().getHours();
+    const isNightHour = hr >= 21 || hr < 6;
+    const isRainy =
+      typeof weatherMood.code === 'number' &&
+      ((weatherMood.code >= 51 && weatherMood.code <= 67) ||
+        (weatherMood.code >= 80 && weatherMood.code <= 99));
+    const isCold =
+      typeof weatherMood.temp === 'number' && weatherMood.temp <= 12;
+
+    const sequence = isNightHour
+      ? [
+          's3_sit',
+          's6_moon_sleep',
+          's4_moon_crescent',
+          's5_night_moon',
+          's5_cloud_kitten',
+          's6_blanket_kitten',
+          's4_sunset_city',
+          's5_winter_beanie',
+        ]
+      : isRainy
+      ? [
+          's3_sit',
+          's3_raincoat',
+          's6_rain_boba',
+          's6_bubble_tea',
+          's5_cup_heart',
+          's5_wizard',
+          's3_butterfly',
+          's5_penguin_hug',
+        ]
+      : isCold
+      ? [
+          's3_sit',
+          's5_winter_beanie',
+          's6_winter_scarf',
+          's5_cup_heart',
+          's6_blanket_kitten',
+          's6_bubble_tea',
+          's5_penguin_hug',
+          's6_dino_pajama',
+        ]
+      : [
+          's3_sit',
+          's6_bubble_tea',
+          's6_dino_pajama',
+          's5_penguin_hug',
+          's5_wizard',
+          's6_astronaut_rocket',
+          's6_ninja_katana',
+          's6_superhero',
+          's6_flower_crown',
+          's3_butterfly',
+          's5_yarn',
+          's3_box_uwu',
+        ];
+    let step = 0;
+    const id = window.setInterval(() => {
+      const stillMs = Date.now() - lastActivityRef.current;
+      if (stillMs < 11000) return;
+      step = (step + 1) % sequence.length;
+      const next = sequence[step];
+      setSpontaneousIdlePose(next === 'idle' ? null : next);
+    }, 13500);
+    return () => window.clearInterval(id);
+  }, [
+    config.animate,
+    config.mascot_mode,
+    expanded,
+    mascotBurstPose,
+    mascotSleeping,
+    mascotState,
+    nightMode,
+    notchHovered,
+    effectiveNotchVisible,
+    player.playing,
+    pomoRunning,
+    weatherMood.code,
+    weatherMood.temp,
+  ]);
+
+  // Smart Auto / Fixed Mascot Pose Resolver across all 139 official poses
   const resolvedMascotPose = useMemo(() => {
     if (mascotBurstPose) return mascotBurstPose;
     if (config.mascot_mode === 'fixed') {
       return config.mascot_fixed_pose || 'idle';
     }
-    if ((config.mascot_react_sleep && mascotSleeping) || nightMode) return 'sleep';
-    if (config.mascot_react_work && mascotState === 'think') return 'curious';
-    if (config.mascot_react_music && player.playing) return 'music';
-    if (config.mascot_react_work && pomoRunning && (pomoIsBreak || pomoPhase === 'long')) {
-      return 'playful';
+    const hour = systemNow.getHours();
+    const isNightHour = hour >= 22 || hour < 6;
+    const isRainyWeather =
+      typeof weatherMood.code === 'number' &&
+      ((weatherMood.code >= 51 && weatherMood.code <= 67) ||
+        (weatherMood.code >= 80 && weatherMood.code <= 99));
+    const isColdWeather =
+      typeof weatherMood.temp === 'number' && weatherMood.temp <= 11;
+
+    if (config.mascot_react_music && player.playing) {
+      if (activePage === 'music' && expanded) {
+        return hour % 2 === 0 ? 's5_dj' : 's6_dj_sit';
+      }
+      return hour % 2 === 0 ? 's3_music' : 's4_music_side';
+    }
+    if (config.mascot_react_work && systemHardware?.chrome?.fullscreen) {
+      return expanded ? 's5_gamer_focus' : 's3_vr_holo';
+    }
+    if (nightMode) {
+      if (activePage === 'rest') return 's6_moon_sleep';
+      return expanded ? 's4_moon_crescent' : 's5_night_moon';
+    }
+    if (config.mascot_react_sleep && mascotSleeping) {
+      return isNightHour ? 's6_moon_sleep' : 's5_cloud_kitten';
+    }
+    if (config.mascot_react_sleep && activePage === 'rest') {
+      if (restBreakActive) return 's3_yawn_stretch';
+      return isNightHour ? 's6_blanket_kitten' : 's4_hoodie_dark';
+    }
+    if (config.mascot_react_work && translateActive) {
+      return 's6_astronaut_rocket';
+    }
+    if (config.mascot_react_work && mascotState === 'think') {
+      return 's4_curious';
     }
     if (
       config.mascot_react_work &&
-      (activePage === 'chat' || pomoRunning)
+      (restBreakActive || (pomoRunning && (pomoIsBreak || pomoPhase === 'long')))
     ) {
-      return 'laptop';
+      if (restBreakActive) return 's3_yawn_stretch';
+      return pomoPhase === 'long' ? 's6_lying_happy' : 's5_cup_heart';
     }
-    return 'idle';
+    const lowBattery =
+      (systemHardware?.power?.hasBattery &&
+        !systemHardware.power.pluggedIn &&
+        systemHardware.power.percent <= 20) ||
+      (batteryState?.hasBattery &&
+        !batteryState?.pluggedIn &&
+        batteryState?.percent <= 20);
+    const wifiDisconnected =
+      !browserOnline ||
+      (systemHardware?.wifi ? !systemHardware.wifi.connected : false);
+    if (lowBattery || wifiDisconnected) {
+      return 'sad';
+    }
+    if (
+      config.mascot_react_work &&
+      (activePage === 'chat' ||
+        activePage === 'tasks' ||
+        activePage === 'pomo' ||
+        pomoRunning ||
+        textInputFocused)
+    ) {
+      if (activePage === 'chat') {
+        return textInputFocused ? 's5_mecha' : 'hacker';
+      }
+      if (activePage === 'tasks') {
+        return 's6_magic_book';
+      }
+      if (activePage === 'pomo' || pomoRunning) {
+        return 's5_read_idea';
+      }
+      return 's4_laptop_idea';
+    }
+    if (isRainyWeather && !expanded && !notchHovered) {
+      return hour % 2 === 0 ? 's3_raincoat' : 's6_rain_boba';
+    }
+    if (isColdWeather && !expanded && !notchHovered) {
+      return hour % 2 === 0 ? 's5_winter_beanie' : 's6_winter_scarf';
+    }
+    if (!expanded && config.mascot_react_hover && notchHovered) {
+      return 's3_box_uwu';
+    }
+    if (!expanded && minimalCompact) {
+      return 's5_peek_cute';
+    }
+    if (spontaneousIdlePose) {
+      return spontaneousIdlePose;
+    }
+    if (isNightHour) {
+      return 's5_hoodie_think';
+    }
+    return 's3_sit';
   }, [
     activePage,
+    batteryState?.hasBattery,
+    batteryState?.percent,
+    batteryState?.pluggedIn,
+    browserOnline,
     config.mascot_fixed_pose,
     config.mascot_mode,
+    config.mascot_react_hover,
     config.mascot_react_music,
     config.mascot_react_sleep,
     config.mascot_react_work,
+    expanded,
     mascotBurstPose,
     mascotSleeping,
     mascotState,
+    minimalCompact,
     nightMode,
+    notchHovered,
     player.playing,
     pomoIsBreak,
     pomoPhase,
     pomoRunning,
+    restBreakActive,
+    spontaneousIdlePose,
+    systemHardware?.chrome?.fullscreen,
+    systemHardware?.power?.hasBattery,
+    systemHardware?.power?.percent,
+    systemHardware?.power?.pluggedIn,
+    systemHardware?.wifi,
+    systemNow,
+    textInputFocused,
+    translateActive,
+    weatherMood.code,
+    weatherMood.temp,
   ]);
 
-  // Hover enter/leave on Notch (native event-driven Electron click-through, 0 polling)
-  const handleNotchMouseEnter = () => {
+  useEffect(() => {
+    if (!isProtectedForeground) return;
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (
+      expandedRef.current &&
+      !notchHoveredRef.current &&
+      !pinnedOpen &&
+      !textInputFocused &&
+      !isTextEditableElement(document.activeElement)
+    ) {
+      setExpandedSynced(false);
+    }
+    if (isElectron && !notchHoveredRef.current) {
+      window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+    }
+  }, [
+    isElectron,
+    isProtectedForeground,
+    pinnedOpen,
+    setExpandedSynced,
+    textInputFocused,
+  ]);
+
+  // Hover enter/leave on Notch (requires >= 220ms inside compact capsule; disabled when Chrome/Spotify/external window is maximized at top)
+  const topWindowBlockedRef = useRef(false);
+  topWindowBlockedRef.current = Boolean(
+    isProtectedForeground ||
+      systemHardware?.chrome?.maximized ||
+      systemHardware?.chrome?.fullscreen ||
+      systemHardware?.chrome?.focused
+  );
+
+  const handleNotchMouseEnter = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!expanded && !isPointInsideNotchCard(e.clientX, e.clientY, 4)) return;
+    notchHoveredRef.current = true;
     setNotchHovered(true);
     touchActivity();
     if (isElectron && !settingsOpen && !ocrOpen && !pendingWorkspaceAction) {
-      window.aenzoriaElectron?.setIgnoreMouseEvents(false);
+      window.aenzoriaElectron?.setIgnoreMouseEvents(false, true, true);
     }
     if (closeTimerRef.current) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
-    if (config.mascot_mode === 'auto' && config.mascot_react_hover) {
-      const greetPose = hoverPoseAltRef.current % 3 === 2 ? 'heart' : 'wave';
+    if (
+      config.mascot_mode === 'auto' &&
+      config.mascot_react_hover &&
+      !(config.mascot_react_music && player.playing)
+    ) {
+      const hoverGreetings = [
+        'wave',
+        's3_wave',
+        'wink_heart',
+        's4_wink_patita',
+        'hoodie_wave',
+        's5_penguin_hug',
+        's6_bubble_tea',
+        'box_surprise',
+      ];
+      const greetPose = hoverGreetings[hoverPoseAltRef.current % hoverGreetings.length];
       hoverPoseAltRef.current += 1;
       triggerMascotBurst(greetPose, 2400);
     }
-    if (config.open_mode === 'Hover' && !expanded) {
+    const hoverSuppressed = Date.now() < suppressHoverOpenUntilRef.current;
+    if (
+      config.open_mode === 'Hover' &&
+      !expanded &&
+      !topWindowBlockedRef.current &&
+      !hoverSuppressed
+    ) {
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      const externalActive = systemHardware?.chrome?.desktopFocused === false;
+      const openDelay = externalActive ? 260 : 230;
       hoverTimerRef.current = window.setTimeout(() => {
-        setExpandedSynced(true);
-      }, 120);
+        hoverTimerRef.current = null;
+        if (
+          notchHoveredRef.current &&
+          !topWindowBlockedRef.current &&
+          Date.now() >= suppressHoverOpenUntilRef.current
+        ) {
+          setExpandedSynced(true);
+        }
+      }, openDelay);
     }
   };
 
-  const handleNotchMouseLeave = () => {
+  const handleNotchMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!expanded && hoverTimerRef.current && !isPointInsideNotchCard(e.clientX, e.clientY)) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+      notchHoveredRef.current = false;
+      setNotchHovered(false);
+    }
+  };
+
+  const handleNotchMouseLeave = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isPointerInteractingRef.current && e.buttons !== 0) return;
+    isPointerInteractingRef.current = false;
+    notchHoveredRef.current = false;
     setNotchHovered(false);
     if (isElectron && !settingsOpen && !ocrOpen && !pendingWorkspaceAction) {
       window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
@@ -2350,13 +3819,54 @@ export default function App() {
       !pinnedOpen &&
       !settingsOpen &&
       !ocrOpen &&
-      !pendingWorkspaceAction
+      !pendingWorkspaceAction &&
+      !isTextEditableElement(document.activeElement)
     ) {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = window.setTimeout(() => {
-        setExpandedSynced(false);
-      }, config.close_ms);
+        closeTimerRef.current = null;
+        if (!isPointerInteractingRef.current && !notchHoveredRef.current) {
+          setExpandedSynced(false);
+        }
+      }, Math.max(90, Math.min(200, config.close_ms ?? 140)));
     }
   };
+
+  const handleNotchWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!expanded || enabledPages.length <= 1) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('input[type="range"]')) return;
+
+      const absX = Math.abs(e.deltaX);
+      const absY = Math.abs(e.deltaY);
+      const now = Date.now();
+      if (now - wheelNavCooldownRef.current < 260) return;
+
+      if (absX >= 12 && absX >= absY) {
+        wheelNavCooldownRef.current = now;
+        if (e.deltaX > 0) handleNextPage();
+        else handlePrevPage();
+        return;
+      }
+
+      if (absY >= 18) {
+        let cur: HTMLElement | null = targetEl;
+        while (cur && cur !== e.currentTarget) {
+          const style = window.getComputedStyle(cur);
+          const scrollableY =
+            (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+            cur.scrollHeight > cur.clientHeight + 2;
+          if (scrollableY) return;
+          cur = cur.parentElement;
+        }
+        wheelNavCooldownRef.current = now;
+        if (e.deltaY > 0) handleNextPage();
+        else handlePrevPage();
+      }
+    },
+    [enabledPages.length, expanded, handleNextPage, handlePrevPage]
+  );
 
   const alignmentClass =
     config.pos === 'Izquierda'
@@ -2366,11 +3876,11 @@ export default function App() {
       : 'justify-center';
 
   const targetWidth = expanded
-    ? Math.min(Math.round(420 * scaleFactor), Math.max(360, viewportWidth - 16))
+    ? isElectron
+      ? expandedTargetWidth
+      : Math.min(expandedTargetWidth, Math.max(360, viewportWidth - 16))
     : compactTargetWidth;
-  const targetHeight = expanded
-    ? Math.round(215 * scaleFactor)
-    : compactTargetHeight;
+  const targetHeight = expanded ? expandedTargetHeight : compactTargetHeight;
 
   const isFastAnim = config.anim_speed === 'Fast';
   const notchSpring = useMemo(
@@ -2378,66 +3888,39 @@ export default function App() {
       isFastAnim
         ? {
             type: 'spring' as const,
-            stiffness: 520,
-            damping: 32,
+            stiffness: 560,
+            damping: 36,
+            mass: 0.6,
           }
         : {
             type: 'spring' as const,
-            stiffness: 400,
-            damping: 30,
+            stiffness: 420,
+            damping: 31,
+            mass: 0.72,
           },
     [isFastAnim]
   );
 
-  const staggerContainerVariants = useMemo(
+  const pageVariants = useMemo(
     () => ({
-      hidden: { opacity: 0 },
-      visible: {
+      enter: (dir: number) => ({ opacity: 0, x: dir * 18, scale: 0.985 }),
+      center: {
         opacity: 1,
+        x: 0,
+        scale: 1,
         transition: {
-          staggerChildren: 0.03,
-          delayChildren: 0.02,
+          duration: isFastAnim ? 0.14 : 0.2,
+          ease: [0.22, 1, 0.36, 1] as const,
         },
       },
-    }),
-    []
-  );
-
-  const staggerBlockVariants = useMemo(
-    () => ({
-      hidden: {
+      exit: (dir: number) => ({
         opacity: 0,
-        scale: 0.94,
-        filter: config.motion_blur ? 'blur(6px)' : 'blur(0px)',
-      },
-      visible: {
-        opacity: 1,
-        scale: 1,
-        filter: 'blur(0px)',
-        transition: notchSpring,
-      },
-    }),
-    [config.motion_blur, notchSpring]
-  );
-
-  const tabSlideVariants = useMemo(
-    () => ({
-      enter: (dir: 1 | -1) => ({
-        x: dir * 26,
-        opacity: 0,
-        filter: config.motion_blur ? 'blur(4px)' : 'blur(0px)',
-      }),
-      center: {
-        x: 0,
-        opacity: 1,
-        filter: 'blur(0px)',
-      },
-      exit: (dir: 1 | -1) => ({
-        x: dir * -26,
-        opacity: 0,
+        x: dir * -14,
+        scale: 0.985,
+        transition: { duration: 0.11, ease: 'easeOut' as const },
       }),
     }),
-    [config.motion_blur]
+    [isFastAnim]
   );
 
   const minimalHide =
@@ -2449,6 +3932,60 @@ export default function App() {
       : pomoIsBreak
       ? config.pomo_break
       : config.pomo_work) * 60;
+
+  const surfaceTheme =
+    config.surface_theme || (config.glass ? 'midnight' : 'obsidian');
+  const cornerRoundness = config.corner_roundness || 'normal';
+  const clampedNotchAlpha =
+    Math.max(75, Math.min(100, config.opacity ?? 100)) / 100;
+  const isClassicAttached =
+    config.style === 'Classic' && (config.offset_y ?? 0) === 0;
+  const expandedRadiusPx =
+    cornerRoundness === 'compact'
+      ? 18
+      : cornerRoundness === 'ultra'
+      ? 34
+      : 26;
+  const compactFloatingRadiusPx =
+    cornerRoundness === 'compact'
+      ? 14
+      : cornerRoundness === 'ultra'
+      ? 999
+      : 22;
+  const compactClassicBottomRadiusPx =
+    cornerRoundness === 'compact'
+      ? 11
+      : cornerRoundness === 'ultra'
+      ? 22
+      : 16;
+  const glowBorderOn = config.notch_glow_border ?? true;
+  const shadowOn = config.notch_shadow ?? true;
+  const adaptivePlaying = surfaceTheme === 'adaptive' && Boolean(player.track);
+  const notchBgColor =
+    surfaceTheme === 'obsidian'
+      ? `rgba(9, 9, 13, ${clampedNotchAlpha.toFixed(2)})`
+      : surfaceTheme === 'adaptive'
+      ? `rgba(11, 13, 21, ${Math.min(0.95, clampedNotchAlpha * 0.9).toFixed(2)})`
+      : `rgba(14, 17, 27, ${Math.min(0.94, clampedNotchAlpha * 0.85).toFixed(2)})`;
+  const notchBgImage = adaptivePlaying
+    ? `linear-gradient(180deg, rgba(255,255,255,0.07) 0%, rgba(255,255,255,0) 24%), radial-gradient(circle at 18% 22%, ${ambientColors.primary}38, transparent 62%), radial-gradient(circle at 82% 82%, ${ambientColors.secondary}2a, transparent 58%)`
+    : surfaceTheme === 'adaptive'
+    ? `linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0) 26%), radial-gradient(circle at 20% 20%, ${config.accent}24, transparent 60%)`
+    : expanded && activePage === 'music' && player.track
+    ? `linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0) 24%), radial-gradient(circle at 18% 22%, ${ambientColors.primary}2c, transparent 58%), radial-gradient(circle at 82% 82%, ${ambientColors.secondary}22, transparent 56%)`
+    : 'linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0) 26%)';
+  const notchBorderColor = !glowBorderOn
+    ? 'rgba(255, 255, 255, 0.04)'
+    : adaptivePlaying
+    ? `${ambientColors.primary}66`
+    : surfaceTheme === 'midnight'
+    ? 'rgba(255, 255, 255, 0.18)'
+    : `${config.accent}48`;
+  const notchShadowValue = !shadowOn
+    ? 'none'
+    : expanded
+    ? '0 22px 48px -8px rgba(0, 0, 0, 0.82), 0 6px 18px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+    : '0 10px 26px -4px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.12)';
 
   return (
     <div
@@ -2463,10 +4000,13 @@ export default function App() {
             }
       }
     >
-      {/* Floating Nusa-style Notch Container (pointer-events-none wrapper, zero overflow shadow) */}
-      {notchVisible && (
+      {/* Floating Nusa-style Notch Container (pointer-events-none wrapper, respects visibility modes) */}
+      {effectiveNotchVisible && (
         <div
           data-native-bounds={nativeBoundsExpanded ? 'expanded' : 'compact'}
+          style={{
+            marginTop: isElectron ? 0 : `${config.offset_y ?? 0}px`,
+          }}
           className={`sticky top-0 z-40 w-full flex ${alignmentClass} pointer-events-none ${
             config.style === 'Floating' ? 'pt-1.5' : ''
           }`}
@@ -2474,7 +4014,31 @@ export default function App() {
           <motion.div
             ref={notchCardRef}
             onMouseEnter={handleNotchMouseEnter}
+            onMouseMove={handleNotchMouseMove}
             onMouseLeave={handleNotchMouseLeave}
+            onPointerDownCapture={() => {
+              isPointerInteractingRef.current = true;
+              touchActivity();
+              if (closeTimerRef.current) {
+                window.clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = null;
+              }
+              if (
+                isElectron &&
+                !settingsOpen &&
+                !ocrOpen &&
+                !pendingWorkspaceAction
+              ) {
+                window.aenzoriaElectron?.setIgnoreMouseEvents(false, true, true);
+              }
+            }}
+            onClickCapture={() => {
+              touchActivity();
+              if (closeTimerRef.current) {
+                window.clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = null;
+              }
+            }}
             onDragEnter={(e) => {
               e.preventDefault();
               touchActivity();
@@ -2504,135 +4068,510 @@ export default function App() {
             animate={{
               width: targetWidth,
               height: targetHeight,
-              borderTopLeftRadius:
-                config.style === 'Classic' ? 0 : expanded ? 22 : 999,
-              borderTopRightRadius:
-                config.style === 'Classic' ? 0 : expanded ? 22 : 999,
-              borderBottomLeftRadius:
-                config.style === 'Classic'
-                  ? expanded
-                    ? 22
-                    : 18
-                  : expanded
-                  ? 22
-                  : 999,
-              borderBottomRightRadius:
-                config.style === 'Classic'
-                  ? expanded
-                    ? 22
-                    : 18
-                  : expanded
-                  ? 22
-                  : 999,
+              borderTopLeftRadius: isClassicAttached
+                ? 0
+                : expanded
+                ? expandedRadiusPx
+                : compactFloatingRadiusPx,
+              borderTopRightRadius: isClassicAttached
+                ? 0
+                : expanded
+                ? expandedRadiusPx
+                : compactFloatingRadiusPx,
+              borderBottomLeftRadius: isClassicAttached
+                ? expanded
+                  ? expandedRadiusPx
+                  : compactClassicBottomRadiusPx
+                : expanded
+                ? expandedRadiusPx
+                : compactFloatingRadiusPx,
+              borderBottomRightRadius: isClassicAttached
+                ? expanded
+                  ? expandedRadiusPx
+                  : compactClassicBottomRadiusPx
+                : expanded
+                ? expandedRadiusPx
+                : compactFloatingRadiusPx,
             }}
             transition={notchSpring}
+            onAnimationStart={() => setIsMorphing(true)}
             onAnimationComplete={() => {
-              if (!expanded) {
+              setIsMorphing(false);
+              syncCardRectToElectron();
+              if (!expandedRef.current) {
+                if (collapseBoundsTimerRef.current) {
+                  window.clearTimeout(collapseBoundsTimerRef.current);
+                  collapseBoundsTimerRef.current = null;
+                }
+                setNativeBoundsExpanded(false);
+                syncNativeBounds(false);
                 if (
                   isElectron &&
                   !settingsOpen &&
                   !ocrOpen &&
-                  !pendingWorkspaceAction &&
-                  !notchCardRef.current?.matches(':hover')
+                  !pendingWorkspaceAction
                 ) {
-                  window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+                  window.aenzoriaElectron?.setWindowFocusable?.(false);
+                  if (!notchCardRef.current?.matches(':hover')) {
+                    window.aenzoriaElectron?.setIgnoreMouseEvents(true, true);
+                  }
                 }
                 window.aenzoriaElectron?.trimMemory?.();
               }
             }}
-            className={`aenzoria-interactive pointer-events-auto border border-white/16 overflow-hidden ${
-              config.glass ? (expanded ? 'backdrop-blur-xl' : 'backdrop-blur-md') : ''
-            } ${config.style === 'Classic' ? 'border-t-0' : ''}`}
+            className={`aenzoria-interactive pointer-events-auto overflow-hidden ${
+              surfaceTheme !== 'obsidian'
+                ? expanded
+                  ? 'backdrop-blur-2xl'
+                  : 'backdrop-blur-xl'
+                : ''
+            } border`}
             style={{
-              backgroundColor: config.glass
-                ? 'rgba(14, 14, 20, 0.82)'
-                : 'rgba(14, 14, 20, 0.94)',
-              backgroundImage:
-                expanded && activePage === 'music' && player.track
-                  ? `radial-gradient(circle at 18% 22%, ${ambientColors.primary}2e, transparent 58%), radial-gradient(circle at 82% 82%, ${ambientColors.secondary}24, transparent 56%)`
-                  : undefined,
-              opacity: Math.max(0.95, (config.opacity ?? 100) / 100),
-              transform: 'translateZ(0)',
-              willChange: expanded
-                ? 'transform, width, height, border-radius'
-                : 'auto',
+              transformOrigin: 'top center',
+              willChange: isMorphing ? 'width, height, border-radius' : 'auto',
+              backgroundColor: notchBgColor,
+              backgroundImage: notchBgImage,
+              borderColor: notchBorderColor,
+              borderTopWidth: isClassicAttached ? 0 : 1,
+              boxShadow: notchShadowValue,
             }}
           >
-            {!expanded ? (
-              <div
-                onClick={() => {
-                  if (config.mascot_mode === 'auto' && config.mascot_react_hover) {
-                    triggerMascotBurst('wave', 2200);
-                  }
-                  setExpandedSynced(true);
-                }}
-                className="flex items-center justify-between px-3 h-full cursor-pointer select-none"
-              >
-                {/* Compact Element 1: Animated Neon Robot-Cat Mascot Left */}
-                <div className="shrink-0 flex items-center justify-center w-[34px] overflow-visible">
-                  {config.show_mascot && (
-                    <AenzoriaMascot
-                      size={30}
-                      pose={resolvedMascotPose}
-                      customPoses={config.mascot_custom_poses}
-                      animate={config.mascot_breathing && config.animate}
-                      musicPlaying={player.playing}
-                      talking={mascotState === 'talk' || isGenerating}
-                      eyesFollow={config.eyes_follow}
-                      accent={config.accent}
-                      compactEyes={notchHovered}
-                      paused={false}
-                      onPet={handlePetMascot}
-                    />
-                  )}
-                </div>
+            <div className="relative w-full h-full">
+              <AnimatePresence initial={false}>
+                {!expanded ? (
+                  <motion.div
+                    key="notch-compact"
+                    initial={{ opacity: 0, scale: 0.94 }}
+                    animate={{
+                      opacity: 1,
+                      scale: 1,
+                      transition: {
+                        duration: isFastAnim ? 0.12 : 0.16,
+                        delay: isFastAnim ? 0.02 : 0.04,
+                        ease: [0.22, 1, 0.36, 1],
+                      },
+                    }}
+                    exit={{
+                      opacity: 0,
+                      scale: 0.94,
+                      transition: { duration: 0.09, ease: 'easeOut' },
+                    }}
+                    onClick={() => {
+                      if (hoverTimerRef.current) {
+                        window.clearTimeout(hoverTimerRef.current);
+                        hoverTimerRef.current = null;
+                      }
+                      if (closeTimerRef.current) {
+                        window.clearTimeout(closeTimerRef.current);
+                        closeTimerRef.current = null;
+                      }
+                      if (
+                        config.mascot_mode === 'auto' &&
+                        config.mascot_react_hover &&
+                        !(config.mascot_react_music && player.playing)
+                      ) {
+                        triggerMascotBurst('wave', 2200);
+                      }
+                      window.aenzoriaElectron?.setWindowFocusable?.(true, true);
+                      setExpandedSynced(true);
+                    }}
+                    style={{
+                      width: compactTargetWidth,
+                      height: compactTargetHeight,
+                      marginInline: 'auto',
+                      contain: 'layout style',
+                      transformOrigin: 'top center',
+                    }}
+                    className="absolute top-0 left-0 right-0 flex items-center justify-between px-3 cursor-pointer select-none"
+                  >
+                {(player.playing || pomoRunning) && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-full opacity-90 transition-opacity duration-300"
+                    style={{
+                      background: player.playing
+                        ? `radial-gradient(circle at 12% 50%, ${ambientColors.primary}44 0%, transparent 46%), radial-gradient(circle at 88% 50%, ${ambientColors.secondary || '#22c55e'}36 0%, transparent 46%)`
+                        : 'radial-gradient(circle at 88% 50%, rgba(34,197,94,0.28) 0%, transparent 46%)',
+                    }}
+                  />
+                )}
 
-                {/* Compact Element 2: Bold White HH:MM Clock Center */}
-                <div className="flex-1 min-w-0 flex items-center justify-center">
-                  {config.show_clock && !minimalHide && (
-                    <span className="text-[13px] font-display font-bold text-white leading-none tracking-tight tabular-nums">
-                      {clock}
-                    </span>
-                  )}
-                </div>
+                {isProtectedForeground && !expanded ? (
+                  <div className="relative z-10 w-full flex items-center justify-center gap-2 overflow-visible">
+                    {showCompactMusicPlayer ? (
+                      <>
+                        {config.show_mascot ? (
+                          <AenzoriaMascot
+                            size={24}
+                            pose={player.playing ? 's3_music' : resolvedMascotPose}
+                            customPoses={config.mascot_custom_poses}
+                            animate={(config.mascot_breathing || player.playing) && config.animate}
+                            musicPlaying={player.playing}
+                            musicColor={ambientColors.primary}
+                            talking={mascotState === 'talk' || isGenerating}
+                            eyesFollow={config.eyes_follow}
+                            accent={config.accent}
+                            compactEyes
+                            paused={!effectiveNotchVisible}
+                            powerSaver={isLowBatteryPowerSaver}
+                            onPet={handlePetMascot}
+                          />
+                        ) : (
+                          <div
+                            className="w-[22px] h-[22px] rounded-[6px] overflow-hidden shrink-0 flex items-center justify-center bg-[#171822] ring-1 ring-white/15"
+                            style={{
+                              boxShadow: player.playing
+                                ? `0 0 10px -2px ${ambientColors.primary}88`
+                                : undefined,
+                            }}
+                          >
+                            {player.track?.artworkUrl ? (
+                              <img
+                                src={player.track.artworkUrl}
+                                alt={player.track.title}
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Music2
+                                className="w-3 h-3"
+                                style={{ color: ambientColors.primary }}
+                              />
+                            )}
+                          </div>
+                        )}
+                        {config.show_clock && (
+                          <span className="text-[12px] font-display font-bold text-white leading-none tracking-tight tabular-nums">
+                            {clock}
+                          </span>
+                        )}
+                        <AudioVisualizer
+                          isPlaying={player.playing}
+                          color="#ffffff"
+                          secondaryColor="#ffffff"
+                          volume={systemAudio.muted ? 0 : systemAudio.volume}
+                          muted={systemAudio.muted}
+                          size="header"
+                          tintMode="white"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        {config.show_mascot && (
+                          <AenzoriaMascot
+                            size={26}
+                            pose={resolvedMascotPose}
+                            customPoses={config.mascot_custom_poses}
+                            animate={(config.mascot_breathing || player.playing) && config.animate}
+                            musicPlaying={player.playing}
+                            musicColor={ambientColors.primary}
+                            talking={mascotState === 'talk' || isGenerating}
+                            eyesFollow={config.eyes_follow}
+                            accent={config.accent}
+                            compactEyes
+                            paused={!effectiveNotchVisible}
+                            powerSaver={isLowBatteryPowerSaver}
+                            onPet={handlePetMascot}
+                          />
+                        )}
+                        {config.show_clock && (
+                          <span className="text-[12px] font-display font-bold text-white leading-none tracking-tight tabular-nums">
+                            {clock}
+                          </span>
+                        )}
+                        {config.ring_mode !== 'Off' && (
+                          <BatteryRing
+                            compactBadge
+                            percent={batteryPct ?? batteryMeta.percent}
+                            charging={batteryMeta.isPlugged || batteryMeta.isCharging}
+                            primaryColor={
+                              batteryMeta.isPlugged || batteryMeta.isCharging
+                                ? '#22c55e'
+                                : (batteryPct ?? batteryMeta.percent) <= 20
+                                ? '#ef4444'
+                                : '#22d3ee'
+                            }
+                            secondaryColor={
+                              batteryMeta.isPlugged || batteryMeta.isCharging
+                                ? '#4ade80'
+                                : (batteryPct ?? batteryMeta.percent) <= 20
+                                ? '#f87171'
+                                : config.accent || '#7c5cff'
+                            }
+                            glowColor={
+                              batteryMeta.isPlugged || batteryMeta.isCharging
+                                ? 'rgba(34, 197, 94, 0.55)'
+                                : (batteryPct ?? batteryMeta.percent) <= 20
+                                ? 'rgba(239, 68, 68, 0.45)'
+                                : 'rgba(34, 211, 238, 0.40)'
+                            }
+                            size={24}
+                            strokeWidth={2.4}
+                            reduceMotion={isLowBatteryPowerSaver}
+                          />
+                        )}
+                      </>
+                    )}
+                  </div>
+                ) : minimalHide ? (
+                  <div className="relative z-10 w-full flex items-center justify-center overflow-visible">
+                    {config.show_mascot ? (
+                      <AenzoriaMascot
+                        size={32}
+                        pose={resolvedMascotPose}
+                        customPoses={config.mascot_custom_poses}
+                        animate={(config.mascot_breathing || player.playing) && config.animate}
+                        musicPlaying={player.playing}
+                        musicColor={ambientColors.primary}
+                        talking={mascotState === 'talk' || isGenerating}
+                        eyesFollow={config.eyes_follow}
+                        accent={config.accent}
+                        compactEyes={notchHovered}
+                        paused={!effectiveNotchVisible}
+                        powerSaver={isLowBatteryPowerSaver}
+                        onPet={handlePetMascot}
+                      />
+                    ) : config.show_clock ? (
+                      <span className="text-[12.5px] font-display font-bold text-white leading-none tracking-tight tabular-nums">
+                        {clock}
+                      </span>
+                    ) : (
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: config.accent }}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {/* Compact Element 1: Cat with Headphones + Mini Album Cover when Music plays, otherwise Animated Cat Mascot */}
+                    <div
+                      className={`relative z-10 shrink-0 flex items-center justify-start h-[36px] overflow-visible ${
+                        showCompactMusicPlayer && config.show_mascot ? 'w-[48px] gap-1' : 'w-[36px]'
+                      }`}
+                    >
+                      {showCompactMusicPlayer ? (
+                        config.show_mascot ? (
+                          <>
+                            <AenzoriaMascot
+                              size={28}
+                              pose={player.playing ? 's3_music' : resolvedMascotPose}
+                              customPoses={config.mascot_custom_poses}
+                              animate={(config.mascot_breathing || player.playing) && config.animate}
+                              musicPlaying={player.playing}
+                              musicColor={ambientColors.primary}
+                              talking={mascotState === 'talk' || isGenerating}
+                              eyesFollow={config.eyes_follow}
+                              accent={config.accent}
+                              compactEyes={notchHovered}
+                              paused={!effectiveNotchVisible}
+                              powerSaver={isLowBatteryPowerSaver}
+                              onPet={handlePetMascot}
+                            />
+                            {player.track?.artworkUrl && (
+                              <div
+                                className="w-[18px] h-[18px] rounded-[5px] overflow-hidden shrink-0 bg-[#171822] ring-1 ring-white/20"
+                                title={`${player.track?.title || ''}${
+                                  player.track?.artist ? ` — ${player.track.artist}` : ''
+                                }`}
+                              >
+                                <img
+                                  src={player.track.artworkUrl}
+                                  alt={player.track.title}
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div
+                            className="w-[26px] h-[26px] rounded-[7px] overflow-hidden flex items-center justify-center bg-[#171822] ring-1 ring-white/15 transition-shadow duration-300"
+                            style={{
+                              boxShadow: player.playing
+                                ? `0 4px 12px -2px ${ambientColors.primary}99`
+                                : '0 2px 8px rgba(0,0,0,0.55)',
+                            }}
+                            title={`${player.track?.title || ''}${
+                              player.track?.artist ? ` — ${player.track.artist}` : ''
+                            }`}
+                          >
+                            {player.track?.artworkUrl ? (
+                              <img
+                                src={player.track.artworkUrl}
+                                alt={player.track.title}
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Music2
+                                className="w-3.5 h-3.5"
+                                style={{ color: ambientColors.primary }}
+                                strokeWidth={1.9}
+                              />
+                            )}
+                          </div>
+                        )
+                      ) : (
+                        config.show_mascot && (
+                          <AenzoriaMascot
+                            size={32}
+                            pose={resolvedMascotPose}
+                            customPoses={config.mascot_custom_poses}
+                            animate={(config.mascot_breathing || player.playing) && config.animate}
+                            musicPlaying={player.playing}
+                            musicColor={ambientColors.primary}
+                            talking={mascotState === 'talk' || isGenerating}
+                            eyesFollow={config.eyes_follow}
+                            accent={config.accent}
+                            compactEyes={notchHovered}
+                            paused={!effectiveNotchVisible}
+                            powerSaver={isLowBatteryPowerSaver}
+                            onPet={handlePetMascot}
+                          />
+                        )
+                      )}
+                    </div>
 
-                {/* Compact Element 3: Circular Progress Ring Right */}
-                <div className="shrink-0 flex items-center justify-end w-[32px]">
-                  {!minimalHide && config.ring_mode !== 'Off' && (
-                    <RingProgress
-                      value={ringState.value}
-                      size={20}
-                      strokeWidth={2.5}
-                      color={ringState.color}
-                    />
-                  )}
-                </div>
-              </div>
+                    {/* Compact Element 2: Bold White HH:MM Clock Center */}
+                    <div className="relative z-10 flex-1 min-w-0 flex items-center justify-center">
+                      {config.show_clock && (
+                        <span className="text-[13px] font-display font-bold text-white leading-none tracking-tight tabular-nums">
+                          {clock}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Compact Element 3: 5 White Equalizer Bars when Music plays, otherwise Real Battery Ring (% + Green Lightning when Charging) */}
+                    <div className="relative z-10 shrink-0 flex items-center justify-end w-[36px]">
+                      {showCompactMusicPlayer ? (
+                        <AudioVisualizer
+                          isPlaying={player.playing}
+                          color="#ffffff"
+                          secondaryColor="#ffffff"
+                          volume={systemAudio.muted ? 0 : systemAudio.volume}
+                          muted={systemAudio.muted}
+                          size="compact"
+                          tintMode="white"
+                        />
+                      ) : config.ring_mode === 'Off' ? null : config.ring_mode === 'Water' ||
+                        config.ring_mode === 'To-do' ? (
+                        <RingProgress
+                          value={ringState.value}
+                          size={26}
+                          strokeWidth={2.5}
+                          color={ringState.color}
+                        />
+                      ) : (
+                        <BatteryRing
+                          compactBadge
+                          percent={batteryPct ?? batteryMeta.percent}
+                          charging={batteryMeta.isPlugged || batteryMeta.isCharging}
+                          primaryColor={
+                            batteryMeta.isPlugged || batteryMeta.isCharging
+                              ? '#22c55e'
+                              : (batteryPct ?? batteryMeta.percent) <= 20
+                              ? '#ef4444'
+                              : '#22d3ee'
+                          }
+                          secondaryColor={
+                            batteryMeta.isPlugged || batteryMeta.isCharging
+                              ? '#4ade80'
+                              : (batteryPct ?? batteryMeta.percent) <= 20
+                              ? '#f87171'
+                              : config.accent || '#7c5cff'
+                          }
+                          glowColor={
+                            batteryMeta.isPlugged || batteryMeta.isCharging
+                              ? 'rgba(34, 197, 94, 0.55)'
+                              : (batteryPct ?? batteryMeta.percent) <= 20
+                              ? 'rgba(239, 68, 68, 0.45)'
+                              : 'rgba(34, 211, 238, 0.40)'
+                          }
+                          size={30}
+                          strokeWidth={2.75}
+                          reduceMotion={isLowBatteryPowerSaver}
+                        />
+                      )}
+                    </div>
+                  </>
+                )}
+              </motion.div>
             ) : (
               <motion.div
-                key="expanded-choreography"
-                variants={staggerContainerVariants}
-                initial="hidden"
-                animate="visible"
-                className="flex flex-col h-full px-3 py-2 gap-1.5"
+                key="notch-expanded"
+                initial={{ opacity: 0, scale: 0.94, y: -4 }}
+                animate={{
+                  opacity: 1,
+                  scale: 1,
+                  y: 0,
+                  transition: {
+                    duration: isFastAnim ? 0.16 : 0.22,
+                    delay: isFastAnim ? 0.02 : 0.035,
+                    ease: [0.22, 1, 0.36, 1],
+                  },
+                }}
+                exit={{
+                  opacity: 0,
+                  scale: 0.94,
+                  y: -3,
+                  transition: { duration: 0.08, ease: 'easeOut' },
+                }}
+                style={{
+                  width: isElectron ? expandedTargetWidth : targetWidth,
+                  height: targetHeight,
+                  marginInline: 'auto',
+                  contain: 'layout style',
+                  transformOrigin: 'top center',
+                }}
+                className="absolute top-0 left-0 right-0 flex flex-col px-2.5 py-2 gap-1.5"
               >
-                {/* Compact Expanded Header (Date + Time Left, Mini Actions Right) */}
+                {activePage === 'chat' && (isGenerating || mascotState === 'think') && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-7 opacity-75"
+                    style={{
+                      background:
+                        'linear-gradient(90deg, #ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #af52de)',
+                      WebkitMaskImage:
+                        'linear-gradient(to top, #000, rgba(0,0,0,0.45) 36%, transparent 90%)',
+                      maskImage:
+                        'linear-gradient(to top, #000, rgba(0,0,0,0.45) 36%, transparent 90%)',
+                    }}
+                  />
+                )}
+                {/* Compact Expanded Header (Mascot + Ring + Date + Time + Page Label Left, Eq Bars + Mini Actions Right) */}
                 <motion.div
-                  variants={staggerBlockVariants}
-                  className="flex items-center justify-between gap-2 h-[30px] px-0.5 shrink-0"
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{
+                    opacity: 1,
+                    y: 0,
+                    transition: {
+                      duration: isFastAnim ? 0.14 : 0.19,
+                      delay: isFastAnim ? 0.02 : 0.04,
+                      ease: [0.22, 1, 0.36, 1],
+                    },
+                  }}
+                  className="relative z-10 flex items-center justify-between gap-2 min-h-[36px] py-0.5 px-1 shrink-0 overflow-visible"
                 >
                   <div className="flex items-center gap-2 min-w-0 overflow-visible">
                     {config.show_mascot ? (
                       <AenzoriaMascot
-                        size={28}
+                        size={31}
                         pose={resolvedMascotPose}
                         customPoses={config.mascot_custom_poses}
-                        animate={config.mascot_breathing && config.animate}
+                        animate={(config.mascot_breathing || player.playing) && config.animate}
                         musicPlaying={player.playing}
+                        musicColor={ambientColors.primary}
                         talking={mascotState === 'talk' || isGenerating}
                         eyesFollow={config.eyes_follow}
                         accent={config.accent}
-                        compactEyes={expanded}
+                        compactEyes={notchHovered}
+                        paused={!effectiveNotchVisible}
+                        powerSaver={isLowBatteryPowerSaver}
                         onPet={handlePetMascot}
                       />
                     ) : (
@@ -2642,26 +4581,41 @@ export default function App() {
                         className="w-5 h-5 rounded-md object-contain"
                       />
                     )}
-                    {config.show_clock && (
-                      <div className="flex items-baseline gap-1.5 min-w-0">
-                        <span className="text-xs font-display font-bold text-white tabular-nums">
-                          {clock}
-                        </span>
-                        <span className="text-[10px] text-zinc-400 truncate">
-                          {dateLabel}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Right Compact Controls */}
-                  <div className="flex items-center gap-1 shrink-0">
                     {config.ring_mode !== 'Off' && (
                       <RingProgress
                         value={ringState.value}
-                        size={18}
+                        size={17}
                         strokeWidth={2.5}
                         color={ringState.color}
+                      />
+                    )}
+                    {config.show_clock && (
+                      <div className="flex items-baseline gap-1.5 min-w-0">
+                        <span className="text-[11px] text-zinc-300 truncate">
+                          {dateLabel}
+                        </span>
+                        <span className="text-xs font-display font-bold text-white tabular-nums shrink-0">
+                          {clock}
+                        </span>
+                      </div>
+                    )}
+                    <span className="text-[10.5px] font-medium text-zinc-500 truncate shrink-0">
+                      · {PAGES_META[activePage]?.label}
+                    </span>
+                  </div>
+
+                  {/* Right Compact Controls + 5-Bar Dynamic Island AudioVisualizer */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {player.track?.title && (
+                      <AudioVisualizer
+                        isPlaying={player.playing}
+                        color={ambientColors.primary}
+                        secondaryColor={ambientColors.secondary}
+                        volume={systemAudio.muted ? 0 : systemAudio.volume}
+                        muted={systemAudio.muted}
+                        size="header"
+                        tintMode="tinted"
+                        className="mr-1"
                       />
                     )}
                     <button
@@ -2675,16 +4629,16 @@ export default function App() {
                           ? 'Notch fijado abierto'
                           : 'Permitir auto-cierre'
                       }
-                      className={`p-1 rounded-full transition-all active:scale-[0.92] cursor-pointer ${
+                      className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 p-0 transition-all active:scale-[0.92] cursor-pointer ${
                         pinnedOpen
-                          ? 'text-white bg-white/10'
-                          : 'text-zinc-400 hover:text-white hover:bg-white/8'
+                          ? 'text-white bg-white/14 border-white/24 shadow-[0_0_12px_rgba(255,255,255,0.16)]'
+                          : 'text-zinc-400 border-transparent hover:text-white hover:bg-white/10 hover:border-white/15'
                       }`}
                     >
                       {pinnedOpen ? (
-                        <Pin className="w-3 h-3" />
+                        <Pin className="w-3 h-3" strokeWidth={1.75} />
                       ) : (
-                        <PinOff className="w-3 h-3" />
+                        <PinOff className="w-3 h-3" strokeWidth={1.75} />
                       )}
                     </button>
                     <button
@@ -2692,26 +4646,29 @@ export default function App() {
                       onClick={() => goPage('chat')}
                       aria-label="Ask AENZORIA"
                       title="Ask AENZORIA (Ctrl+Alt+Espacio)"
-                      className={`p-1 rounded-full transition-all active:scale-[0.92] cursor-pointer ${
+                      className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 p-0 transition-all active:scale-[0.92] cursor-pointer ${
                         activePage === 'chat'
-                          ? 'bg-[#7c5cff]/25 text-[#c4b5fd]'
-                          : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                          ? 'bg-[#7c5cff]/25 border-[#a78bfa]/45 text-[#ddd6fe] shadow-[0_0_14px_rgba(124,92,255,0.42)]'
+                          : 'text-zinc-300 border-transparent hover:text-white hover:bg-white/10 hover:border-white/15'
                       }`}
                     >
-                      <SectionIconSvg id="ask" className="w-3.5 h-3.5" />
+                      <AppGlyphSvg
+                        id="ask"
+                        className="w-[18px] h-[18px] shrink-0"
+                      />
                     </button>
                     <button
                       type="button"
                       onClick={handleMicClick}
                       aria-label="Dictado por voz"
                       title="Hablar con AENZORIA"
-                      className={`p-1 rounded-full transition-all active:scale-[0.92] cursor-pointer ${
+                      className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 p-0 transition-all active:scale-[0.92] cursor-pointer ${
                         listening
-                          ? 'bg-[#ff4d6d] text-white'
-                          : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                          ? 'bg-[#ff4d6d] border-[#ff758f]/60 text-white shadow-[0_0_14px_rgba(255,77,109,0.55)]'
+                          : 'text-zinc-300 border-transparent hover:text-white hover:bg-white/10 hover:border-white/15'
                       }`}
                     >
-                      <Mic className="w-3 h-3" />
+                      <Mic className="w-3 h-3" strokeWidth={1.75} />
                     </button>
                     <button
                       type="button"
@@ -2721,77 +4678,153 @@ export default function App() {
                       }}
                       aria-label="Contraer notch"
                       title="Contraer notch"
-                      className="p-1 rounded-full text-zinc-300 hover:text-white hover:bg-white/10 transition-all active:scale-[0.92] cursor-pointer"
+                      className="w-7 h-7 rounded-full border border-transparent text-zinc-300 hover:text-white hover:bg-white/10 hover:border-white/15 flex items-center justify-center shrink-0 p-0 transition-all active:scale-[0.92] cursor-pointer"
                     >
-                      <ChevronDown className="w-3.5 h-3.5 rotate-180" />
+                      <ChevronDown className="w-3.5 h-3.5 rotate-180" strokeWidth={1.75} />
                     </button>
                   </div>
                 </motion.div>
 
-                {/* Main Page Viewport */}
-                <motion.div
-                  variants={staggerBlockVariants}
-                  className="flex-1 min-h-0 rounded-xl bg-[#12131c]/95 border border-white/12 p-2 overflow-hidden relative"
+                {/* Main Page Viewport with Universal Side Chevrons (< and >), Wheel & Swipe Navigation */}
+                <div
+                  onWheel={handleNotchWheel}
+                  onPointerDown={(e) => {
+                    const targetEl = e.target as HTMLElement | null;
+                    if (
+                      targetEl?.closest(
+                        'input, textarea, select, button, [role="slider"]'
+                      )
+                    ) {
+                      swipeStartRef.current = null;
+                      return;
+                    }
+                    swipeStartRef.current = { x: e.clientX, y: e.clientY };
+                  }}
+                  onPointerUp={(e) => {
+                    const start = swipeStartRef.current;
+                    swipeStartRef.current = null;
+                    if (!start || enabledPages.length <= 1) return;
+                    const dx = e.clientX - start.x;
+                    const dy = e.clientY - start.y;
+                    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                      if (dx < 0) handleNextPage();
+                      else handlePrevPage();
+                    }
+                  }}
+                  className={`flex-1 min-h-0 overflow-hidden relative transition-[background-color,border-color] duration-150 ${
+                    activePage === 'music'
+                      ? 'px-4 py-0.5 bg-transparent border-0'
+                      : `rounded-xl border px-4 py-2 ${
+                          !config.glass || (config.glass_tint ?? 0) === 0
+                            ? 'bg-[#000000] border-white/10'
+                            : 'bg-[#09090f]/95 border-white/12'
+                        }`
+                  }`}
                 >
-                  <AnimatePresence
-                    mode="popLayout"
-                    custom={tabDirection}
-                    initial={false}
-                  >
-                    <motion.div
-                      key={activePage}
-                      custom={tabDirection}
-                      variants={tabSlideVariants}
-                      initial="enter"
-                      animate="center"
-                      exit={{ opacity: 0, pointerEvents: 'none' }}
-                      transition={{
-                        duration: 0.12,
-                        ease: [0.22, 1, 0.36, 1],
-                      }}
-                      className="h-full w-full"
-                    >
-                      {activePage === 'music' && (
-                        <MusicPage
-                          tracks={player.tracks}
-                          activeTrack={player.track}
-                          currentIndex={player.currentIndex}
-                          playing={player.playing}
-                          positionSec={player.positionSec}
-                          durationSec={player.durationSec}
-                          shuffle={player.shuffle}
-                          repeat={player.repeat}
-                          volume={player.volume}
-                          muted={systemAudio.muted}
-                          lyricsOn={config.lyrics_on}
-                          lyricsData={lyricsData}
-                          ambientColors={ambientColors}
-                          spotifyConnected={player.spotifyConnected}
-                          spotifySdkReady={player.spotifySdkReady}
-                          spotifyBusy={spotifyAuthBusy}
-                          smtcSpotifyActive={player.smtcSpotifyActive}
-                          spotifyDeviceName={player.spotifyDeviceName}
-                          spotifyNotice={spotifyNotice}
+                  {enabledPages.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handlePrevPage}
+                        aria-label="Página anterior"
+                        className="absolute left-0.5 top-1/2 -translate-y-1/2 z-20 p-0.5 text-zinc-600 hover:text-zinc-200 transition-colors active:scale-90 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleNextPage}
+                        aria-label="Página siguiente"
+                        className="absolute right-0.5 top-1/2 -translate-y-1/2 z-20 p-0.5 text-zinc-600 hover:text-zinc-200 transition-colors active:scale-90 cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+
+                  <div className="relative w-full h-full">
+                    <AnimatePresence initial={false} custom={pageSlideDir}>
+                      <motion.div
+                        key={activePage}
+                        custom={pageSlideDir}
+                        variants={pageVariants}
+                        initial="enter"
+                        animate="center"
+                        exit="exit"
+                        className="absolute inset-0 w-full h-full"
+                      >
+                    {activePage === 'music' && (
+                      <MusicPage
+                        tracks={player.tracks}
+                        activeTrack={player.track}
+                        currentIndex={player.currentIndex}
+                        playing={player.playing}
+                        positionSec={player.positionSec}
+                        durationSec={player.durationSec}
+                        shuffle={player.shuffle}
+                        repeat={player.repeat}
+                        volume={isElectron ? systemAudio.volume : player.volume}
+                        muted={systemAudio.muted}
+                        lyricsOn={config.lyrics_on}
+                        lyricsData={lyricsData}
+                        lyricsOffset={config.lyrics_offset}
+                        ambientColors={ambientColors}
+                        spotifyConnected={player.spotifyConnected}
+                        spotifySdkReady={player.spotifySdkReady}
+                        spotifyBusy={spotifyAuthBusy}
+                        smtcSpotifyActive={player.smtcSpotifyActive}
+                        smtcChromeActive={player.smtcChromeActive}
+                        smtcSourceLabel={player.smtcSourceLabel}
+                        smtcSessions={player.smtcSessions}
+                        activeSmtcSessionId={player.activeSmtcSessionId}
+                        spotifyDeviceName={player.spotifyDeviceName}
+                        spotifyNotice={null}
+                        spotifySuccessBanner={null}
+                        onDismissSpotifyBanner={() => setSpotifySuccessBanner(null)}
+                        onSelectSmtcSession={player.selectSmtcSession}
+                        onChangeLyricsOffset={(nextOffset) =>
+                          updateConfig({
+                            ...config,
+                            lyrics_offset: nextOffset,
+                          })
+                        }
                           onTogglePlay={player.togglePlay}
                           onPrev={player.prevTrack}
                           onNext={player.nextTrack}
                           onSeek={player.seek}
                           onVolumeChange={(v) => {
-                            player.setVolume(v);
+                            const clamped = Math.max(0, Math.min(100, Math.round(v)));
+                            if (isElectron) {
+                              setSystemAudio((prev) => ({
+                                ...prev,
+                                volume: clamped,
+                                muted: clamped === 0,
+                              }));
+                            }
+                            player.setVolume(clamped);
                             if (config.hud_volume) {
-                              showHud(`Volume · ${v}%`, v, config.accent);
+                              showHud(
+                                'Volumen',
+                                clamped,
+                                '#ffffff',
+                                clamped === 0 ? 'mute' : 'volume'
+                              );
                             }
                           }}
                           onToggleMute={() => {
                             if (window.aenzoriaElectron?.toggleSystemMute) {
-                              window.aenzoriaElectron.toggleSystemMute();
+                              setSystemAudio((prev) => ({
+                                ...prev,
+                                muted: !prev.muted,
+                              }));
+                              window.aenzoriaElectron.toggleSystemMute().catch(() => {});
                               return;
                             }
                             if (player.volume > 0) {
                               prevMuteVolumeRef.current = player.volume;
                               player.setVolume(0);
                               setSystemAudio((prev) => ({ ...prev, muted: true }));
-                              showHud('Audio silenciado', 0, '#9aa0a6');
+                              showHud('Volumen silenciado', 0, '#ffffff', 'mute');
                             } else {
                               const restore = prevMuteVolumeRef.current || 75;
                               player.setVolume(restore);
@@ -2800,7 +4833,7 @@ export default function App() {
                                 volume: restore,
                                 muted: false,
                               }));
-                              showHud(`Volumen · ${restore}%`, restore, config.accent);
+                              showHud('Volumen', restore, '#ffffff', 'volume');
                             }
                           }}
                           onToggleShuffle={player.toggleShuffle}
@@ -2811,7 +4844,8 @@ export default function App() {
                               lyrics_on: !config.lyrics_on,
                             })
                           }
-                          onUploadAudio={player.addLocalFiles}
+                          onPrevPage={handlePrevPage}
+                          onNextPage={handleNextPage}
                           onConnectSpotify={handleConnectSpotifyFromNotch}
                           onPlaySpotifyUri={handlePlaySpotifyUriFromNotch}
                           onOpenSpotify={player.openSpotify}
@@ -2843,15 +4877,34 @@ export default function App() {
                             setPomoIsBreak(false);
                             setPomoLeft(config.pomo_work * 60);
                           }}
-                          onSelectPhase={(ph) => {
+                          onSelectPhase={(ph, forceBreak) => {
                             setPomoRunning(false);
                             setPomoPhase(ph);
                             if (ph === 'long') {
                               setPomoIsBreak(true);
                               setPomoLeft(config.pomo_long * 60);
+                            } else if (forceBreak) {
+                              setPomoIsBreak(true);
+                              setPomoLeft(config.pomo_break * 60);
                             } else {
                               setPomoIsBreak(false);
                               setPomoLeft(config.pomo_work * 60);
+                            }
+                          }}
+                          onAdjustDuration={(deltaMin) => {
+                            touchActivity();
+                            if (pomoPhase === 'long') {
+                              const nextLong = Math.max(1, Math.min(90, config.pomo_long + deltaMin));
+                              updateConfig({ ...config, pomo_long: nextLong });
+                              if (!pomoRunning) setPomoLeft(nextLong * 60);
+                            } else if (pomoIsBreak) {
+                              const nextBrk = Math.max(1, Math.min(60, config.pomo_break + deltaMin));
+                              updateConfig({ ...config, pomo_break: nextBrk });
+                              if (!pomoRunning) setPomoLeft(nextBrk * 60);
+                            } else {
+                              const nextWork = Math.max(1, Math.min(120, config.pomo_work + deltaMin));
+                              updateConfig({ ...config, pomo_work: nextWork });
+                              if (!pomoRunning) setPomoLeft(nextWork * 60);
                             }
                           }}
                         />
@@ -2913,7 +4966,13 @@ export default function App() {
                             )
                           }
                           onCopyClip={(txt) => {
-                            navigator.clipboard?.writeText(txt).catch(() => {});
+                            if (window.aenzoriaElectron?.writeClipboardText) {
+                              window.aenzoriaElectron.writeClipboardText(txt).catch(() => {
+                                navigator.clipboard?.writeText(txt).catch(() => {});
+                              });
+                            } else {
+                              navigator.clipboard?.writeText(txt).catch(() => {});
+                            }
                             triggerHappy(1500);
                             showHud(
                               'Copiado al portapapeles',
@@ -2926,6 +4985,7 @@ export default function App() {
 
                       {activePage === 'tasks' && (
                         <TasksPage
+                          todayYmd={systemYmd}
                           tasks={config.tasks}
                           googleConnected={googleTokenActive}
                           calendarEvents={calendarEvents}
@@ -2996,13 +5056,22 @@ export default function App() {
                           messages={messages}
                           typingText={typingText}
                           isGenerating={isGenerating}
+                          isSpeaking={isSpeaking}
+                          listening={listening}
+                          expandedReading={chatReadingExpanded}
                           accent={config.accent}
                           assistantName={config.name}
                           inputRef={chatInputRef}
                           onSendMessage={handleSendChat}
                           onStopGeneration={handleStopGeneration}
+                          onStopSpeech={handleStopSpeech}
                           onRegenerateLast={handleRegenerateLast}
                           onSpeakMessage={(t) => speakReply(t, true)}
+                          onToggleMic={handleMicClick}
+                          onToggleExpandedReading={() =>
+                            setChatReadingExpanded((v) => !v)
+                          }
+                          onTranslateActiveChange={setTranslateActive}
                           onClearChat={() => {
                             handleStopGeneration();
                             setMessages([
@@ -3010,7 +5079,7 @@ export default function App() {
                                 id: `msg-${Date.now()}-clr`,
                                 role: 'assistant',
                                 text: 'Chat limpiado.',
-                                ts: nowClock(),
+                                ts: formatSystemClock(),
                               },
                             ]);
                           }}
@@ -3019,6 +5088,7 @@ export default function App() {
 
                       {activePage === 'today' && (
                         <TodayPage
+                          now={systemNow}
                           notifications={notifications}
                           messagePreview={config.message_preview}
                           tasks={config.tasks}
@@ -3029,11 +5099,14 @@ export default function App() {
                           onClearNotifications={() => setNotifications([])}
                           onCreateCalendarEvent={requestCreateCalendarEvent}
                           onConnectGoogle={handleGoogleLogin}
+                          onToggleTask={handleToggleTask}
+                          onAddDatedTask={handleAddTaskForDate}
                         />
                       )}
 
                       {activePage === 'status' && (
                         <WidgetsPage
+                          now={systemNow}
                           config={config}
                           calendarEvents={calendarEvents}
                           systemAudio={systemAudio}
@@ -3064,9 +5137,61 @@ export default function App() {
                             });
                           }}
                           onSetBrightness={(val) => {
+                            setSystemHardware((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    brightness: { ...prev.brightness, value: val },
+                                  }
+                                : {
+                                    brightness: { supported: true, value: val, mode: 'wmi' },
+                                    wifi: {
+                                      enabled: true,
+                                      connected: false,
+                                      ssid: '',
+                                      signal: 0,
+                                      ip: '',
+                                      adapterName: 'Wi-Fi',
+                                      networks: [],
+                                    },
+                                    bluetooth: {
+                                      supported: true,
+                                      enabled: false,
+                                      devices: [],
+                                    },
+                                  }
+                            );
                             window.aenzoriaElectron?.setSystemBrightness?.(val);
                           }}
                           onToggleWifi={(enabled) => {
+                            setSystemHardware((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    wifi: {
+                                      ...prev.wifi,
+                                      enabled,
+                                      connected: enabled ? prev.wifi.connected : false,
+                                    },
+                                  }
+                                : {
+                                    brightness: { supported: true, value: 80, mode: 'wmi' },
+                                    wifi: {
+                                      enabled,
+                                      connected: false,
+                                      ssid: '',
+                                      signal: 0,
+                                      ip: '',
+                                      adapterName: 'Wi-Fi',
+                                      networks: [],
+                                    },
+                                    bluetooth: {
+                                      supported: true,
+                                      enabled: false,
+                                      devices: [],
+                                    },
+                                  }
+                            );
                             window.aenzoriaElectron?.toggleWifi?.(enabled);
                           }}
                           onScanWifi={() => {
@@ -3076,6 +5201,30 @@ export default function App() {
                             window.aenzoriaElectron?.connectWifi?.(ssid);
                           }}
                           onToggleBluetooth={(enabled) => {
+                            setSystemHardware((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    bluetooth: { ...prev.bluetooth, enabled },
+                                  }
+                                : {
+                                    brightness: { supported: true, value: 80, mode: 'wmi' },
+                                    wifi: {
+                                      enabled: true,
+                                      connected: false,
+                                      ssid: '',
+                                      signal: 0,
+                                      ip: '',
+                                      adapterName: 'Wi-Fi',
+                                      networks: [],
+                                    },
+                                    bluetooth: {
+                                      supported: true,
+                                      enabled,
+                                      devices: [],
+                                    },
+                                  }
+                            );
                             window.aenzoriaElectron?.toggleBluetooth?.(enabled);
                           }}
                           onToggleBluetoothDevice={(id, connect) => {
@@ -3084,158 +5233,379 @@ export default function App() {
                               connect
                             );
                           }}
+                          onRefreshHardware={() => {
+                            window.aenzoriaElectron?.refreshSystemState?.(false);
+                          }}
                         />
                       )}
-                    </motion.div>
-                  </AnimatePresence>
-                </motion.div>
+                      </motion.div>
+                    </AnimatePresence>
+                  </div>
+                </div>
 
                 {/* Bottom Navigation Dock + Settings Gear */}
                 <motion.div
-                  variants={staggerBlockVariants}
-                  className="flex items-center justify-center shrink-0 h-[18px]"
+                  initial={{ opacity: 0, y: 5 }}
+                  animate={{
+                    opacity: 1,
+                    y: 0,
+                    transition: {
+                      duration: isFastAnim ? 0.14 : 0.2,
+                      delay: isFastAnim ? 0.04 : 0.08,
+                      ease: [0.22, 1, 0.36, 1],
+                    },
+                  }}
+                  style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                  className="relative z-30 flex items-center justify-center shrink-0 h-[28px] pointer-events-auto"
                 >
                   <div
-                    onMouseLeave={() => {
-                      if (dockHoverTimerRef.current) {
-                        window.clearTimeout(dockHoverTimerRef.current);
-                        dockHoverTimerRef.current = null;
-                      }
-                    }}
-                    className="inline-flex items-center justify-center gap-2 h-[18px] px-2.5 rounded-full border border-white/14 max-w-full"
+                    onMouseLeave={() => setHoveredDockId(null)}
                     style={{
-                      backgroundColor: '#161722',
-                    }}
+                      backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                      borderColor: 'rgba(255, 255, 255, 0.08)',
+                      WebkitAppRegion: 'no-drag',
+                    } as React.CSSProperties}
+                    className={`relative inline-flex items-center justify-center border backdrop-blur-md max-w-full pointer-events-auto rounded-full ${
+                      config.page_icons
+                        ? 'gap-4 h-[28px] px-4'
+                        : 'gap-2.5 h-[22px] px-3'
+                    }`}
                   >
                     {enabledPages.map((pid) => {
                       const meta = PAGES_META[pid];
                       const isActive = activePage === pid;
+                      const isHovered = hoveredDockId === pid;
+                      const dockAccent =
+                        DOCK_ACCENT_COLORS[pid] || config.accent || meta.color;
+                      const iconColor = isActive
+                        ? dockAccent
+                        : isHovered
+                        ? '#FFFFFF'
+                        : '#8E8E98';
                       return (
-                        <button
+                        <motion.button
                           key={pid}
                           type="button"
-                          onClick={() => {
-                            if (dockHoverTimerRef.current) {
-                              window.clearTimeout(dockHoverTimerRef.current);
-                              dockHoverTimerRef.current = null;
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            if (closeTimerRef.current) {
+                              window.clearTimeout(closeTimerRef.current);
+                              closeTimerRef.current = null;
                             }
+                            if (isElectron && !settingsOpen && !ocrOpen && !pendingWorkspaceAction) {
+                              window.aenzoriaElectron?.setIgnoreMouseEvents(false);
+                            }
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setHoveredDockId(null);
                             goPage(pid);
                           }}
-                          onMouseEnter={() => {
-                            if (dockHoverTimerRef.current) {
-                              window.clearTimeout(dockHoverTimerRef.current);
-                            }
-                            if (activePage !== pid) {
-                              dockHoverTimerRef.current = window.setTimeout(() => {
-                                goPage(pid);
-                              }, 80);
-                            }
+                          onMouseEnter={() => setHoveredDockId(pid)}
+                          onMouseLeave={() =>
+                            setHoveredDockId((cur) => (cur === pid ? null : cur))
+                          }
+                          whileHover={{ y: -1, scale: 1.1 }}
+                          whileTap={{ scale: 0.92 }}
+                          transition={{
+                            type: 'spring',
+                            stiffness: 520,
+                            damping: 28,
                           }}
-                          onMouseLeave={() => {
-                            if (dockHoverTimerRef.current) {
-                              window.clearTimeout(dockHoverTimerRef.current);
-                              dockHoverTimerRef.current = null;
-                            }
-                          }}
-                          title={meta.label}
+                          style={
+                            {
+                              color: iconColor,
+                              WebkitAppRegion: 'no-drag',
+                            } as React.CSSProperties
+                          }
                           aria-label={meta.label}
-                          className="flex items-center justify-center cursor-pointer shrink-0 py-1 px-0.5 transition-transform active:scale-90"
+                          className="relative flex items-center justify-center cursor-pointer shrink-0 p-0.5 rounded-full transition-colors duration-150 pointer-events-auto"
                         >
+                          <AnimatePresence>
+                            {isHovered && (
+                              <motion.span
+                                role="tooltip"
+                                initial={{ opacity: 0, y: 4, scale: 0.92 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                exit={{ opacity: 0, y: 3, scale: 0.94 }}
+                                transition={{
+                                  duration: 0.13,
+                                  ease: [0.22, 1, 0.36, 1],
+                                }}
+                                className="pointer-events-none absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-30 px-2 py-0.5 rounded-md bg-[#0b0c12]/95 border border-white/15 text-[10px] font-semibold text-white whitespace-nowrap shadow-[0_6px_16px_rgba(0,0,0,0.65)]"
+                              >
+                                {meta.label}
+                              </motion.span>
+                            )}
+                          </AnimatePresence>
                           {config.page_icons ? (
-                            <span
-                              className={`inline-flex transition-colors ${
-                                isActive
-                                  ? 'text-white'
-                                  : 'text-white/60 hover:text-white'
-                              }`}
-                            >
-                              <PageIconSvg
-                                id={pid}
-                                className="w-3.5 h-3.5"
-                                color={isActive ? meta.color : undefined}
-                              />
-                            </span>
+                            <DockGlyphSvg id={pid} className="w-4 h-4 shrink-0" />
                           ) : (
                             <span
-                              className={`block rounded-full transition-all duration-200 ${
+                              className={`relative z-10 block rounded-full transition-all duration-300 ${
                                 isActive
-                                  ? 'w-3.5 h-1.5'
-                                  : 'w-1.5 h-1.5 bg-white/45 hover:bg-white/75'
+                                  ? 'w-[14px] h-[3.5px]'
+                                  : 'w-[4px] h-[4px] bg-[#8E8E98]/60 hover:bg-white'
                               }`}
                               style={
                                 isActive
-                                  ? { backgroundColor: meta.color }
+                                  ? { backgroundColor: dockAccent }
                                   : undefined
                               }
                             />
                           )}
-                        </button>
+                        </motion.button>
                       );
                     })}
 
-                    <div className="w-[1px] h-2.5 bg-white/20 shrink-0" />
+                    <div className="w-[1px] h-3.5 bg-white/12 shrink-0" />
 
-                    <button
+                    <motion.button
                       type="button"
-                      onClick={() => openSettingsTo('general')}
-                      title="Settings"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        if (closeTimerRef.current) {
+                          window.clearTimeout(closeTimerRef.current);
+                          closeTimerRef.current = null;
+                        }
+                        if (isElectron && !settingsOpen && !ocrOpen && !pendingWorkspaceAction) {
+                          window.aenzoriaElectron?.setIgnoreMouseEvents(false);
+                        }
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setHoveredDockId(null);
+                        openSettingsTo('general');
+                      }}
+                      onMouseEnter={() => setHoveredDockId('settings')}
+                      onMouseLeave={() =>
+                        setHoveredDockId((cur) =>
+                          cur === 'settings' ? null : cur
+                        )
+                      }
+                      whileHover={{ y: -1, scale: 1.1 }}
+                      whileTap={{ scale: 0.92 }}
+                      transition={{
+                        type: 'spring',
+                        stiffness: 520,
+                        damping: 28,
+                      }}
+                      style={
+                        {
+                          color: hoveredDockId === 'settings' ? '#FFFFFF' : '#8E8E98',
+                          WebkitAppRegion: 'no-drag',
+                        } as React.CSSProperties
+                      }
                       aria-label="Settings"
-                      className="flex items-center justify-center text-white/70 hover:text-white transition-colors duration-200 cursor-pointer shrink-0 active:scale-90"
+                      className="relative flex items-center justify-center cursor-pointer shrink-0 p-0.5 rounded-full transition-colors duration-150 pointer-events-auto"
                     >
-                      <SectionIconSvg id="general" className="w-3 h-3 shrink-0" />
-                    </button>
+                      <AnimatePresence>
+                        {hoveredDockId === 'settings' && (
+                          <motion.span
+                            role="tooltip"
+                            initial={{ opacity: 0, y: 4, scale: 0.92 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 3, scale: 0.94 }}
+                            transition={{
+                              duration: 0.13,
+                              ease: [0.22, 1, 0.36, 1],
+                            }}
+                            className="pointer-events-none absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-30 px-2 py-0.5 rounded-md bg-[#0b0c12]/95 border border-white/15 text-[10px] font-semibold text-white whitespace-nowrap shadow-[0_6px_16px_rgba(0,0,0,0.65)]"
+                          >
+                            Settings
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
+                      <DockGlyphSvg id="settings" className="w-4 h-4 shrink-0" />
+                    </motion.button>
                   </div>
                 </motion.div>
               </motion.div>
             )}
+              </AnimatePresence>
+            </div>
           </motion.div>
         </div>
       )}
 
-      {/* Spring HUD Popup emerging cleanly below the Notch */}
+      {/* Spring Mini-HUD Pill (speaker / sun / animated battery ring + exact 0-100 readout) */}
       <AnimatePresence>
-        {hud && (
-          <motion.div
-            key="notch-hud"
-            initial={{ opacity: 0, y: -14, scaleX: 0.8, scaleY: 0.7 }}
-            animate={{ opacity: 1, y: 0, scaleX: 1, scaleY: 1 }}
-            exit={{ opacity: 0, y: -12, scaleX: 0.85, scaleY: 0.75 }}
-            transition={{
-              type: 'spring',
-              stiffness: 460,
-              damping: 30,
-              mass: 0.75,
-            }}
-            className={`fixed left-1/2 -translate-x-1/2 z-50 pointer-events-none origin-top ${
-              expanded ? 'top-[224px]' : 'top-[48px]'
-            }`}
-          >
-            <div
-              className="w-[290px] rounded-2xl bg-[#0e0e14]/96 backdrop-blur-xl px-3.5 py-2 border shadow-xl"
-              style={{ borderColor: hud.color || config.accent }}
+        {hud && (() => {
+          const isBarMeter =
+            hud.value !== undefined &&
+            (hud.kind === 'volume' ||
+              hud.kind === 'mute' ||
+              hud.kind === 'brightness');
+          const isBatteryHud = hud.kind === 'battery';
+          const clampedVal =
+            hud.value !== undefined
+              ? Math.max(0, Math.min(100, Math.round(hud.value)))
+              : batteryMeta.percent;
+          const batColor = hud.color || batteryMeta.primaryColor;
+          const batSecondary = hud.batterySecondaryColor || batteryMeta.secondaryColor;
+          const batGlow = hud.batteryGlowColor || batteryMeta.glowColor;
+          const batCharging =
+            hud.batteryCharging !== undefined
+              ? hud.batteryCharging
+              : batteryMeta.isCharging;
+
+          const renderHudIcon = () => {
+            if (hud.kind === 'mute' || (hud.kind === 'volume' && clampedVal === 0)) {
+              return <VolumeX className="w-4 h-4 text-zinc-400 shrink-0" />;
+            }
+            if (hud.kind === 'volume') {
+              return clampedVal < 45 ? (
+                <Volume1 className="w-4 h-4 text-white shrink-0" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-white shrink-0" />
+              );
+            }
+            if (hud.kind === 'brightness') {
+              return <Sun className="w-4 h-4 text-white shrink-0" />;
+            }
+            if (hud.kind === 'wifi') {
+              return <Wifi className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />;
+            }
+            if (hud.kind === 'bluetooth') {
+              return <Bluetooth className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />;
+            }
+            if (hud.kind === 'battery') {
+              return batCharging ? (
+                <BatteryCharging className="w-3.5 h-3.5 text-[#10b981] shrink-0" />
+              ) : (
+                <Battery className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+              );
+            }
+            return null;
+          };
+
+          const compactHudTop =
+            compactTargetHeight + (config.style === 'Floating' ? 12 : 7);
+
+          return (
+            <motion.div
+              key="notch-hud"
+              initial={{ opacity: 0, y: expanded ? 6 : -10, scale: 0.92 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: expanded ? 4 : -8, scale: 0.92 }}
+              transition={{
+                type: 'spring',
+                stiffness: 480,
+                damping: 32,
+                mass: 0.7,
+              }}
+              style={expanded ? undefined : { top: compactHudTop }}
+              className={`fixed z-50 pointer-events-none origin-top ${
+                config.pos === 'Izquierda'
+                  ? 'left-3'
+                  : config.pos === 'Derecha'
+                  ? 'right-3'
+                  : 'left-1/2 -translate-x-1/2'
+              } ${expanded ? 'top-[10px]' : ''}`}
             >
-              <div className="text-xs font-semibold text-white truncate">
-                {hud.text}
-              </div>
-              {hud.value !== undefined && (
-                <div className="w-full h-1.5 rounded-full bg-white/15 mt-1.5 overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${Math.max(0, Math.min(100, hud.value))}%`,
-                      backgroundColor: hud.color || config.accent,
-                    }}
+              {isBatteryHud ? (
+                <div
+                  className={`${
+                    expanded ? 'w-[248px] px-3 py-1.5' : 'w-[272px] px-3.5 py-2'
+                  } rounded-full border ${
+                    isElectron || !config.glass || (config.glass_tint ?? 0) === 0
+                      ? 'bg-[#06060a]'
+                      : 'bg-[#050507]/95 backdrop-blur-xl'
+                  } flex items-center gap-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.68)]`}
+                  style={{ borderColor: `${batColor}66` }}
+                >
+                  <BatteryRing
+                    percent={clampedVal}
+                    charging={batCharging}
+                    primaryColor={batColor}
+                    secondaryColor={batSecondary}
+                    glowColor={batGlow}
+                    size={26}
+                    strokeWidth={3}
+                    showPercentInside={false}
+                    reduceMotion={isLowBatteryPowerSaver}
                   />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[12px] font-semibold text-white truncate tabular-nums">
+                      {hud.text}
+                    </div>
+                  </div>
+                  <span
+                    className="text-[11px] font-display font-bold tabular-nums shrink-0"
+                    style={{ color: batColor }}
+                  >
+                    {clampedVal}%
+                  </span>
+                </div>
+              ) : isBarMeter ? (
+                <div
+                  className={`${
+                    expanded ? 'w-[220px] px-3 py-1.5' : 'w-[244px] px-3.5 py-2'
+                  } rounded-full border border-white/14 ${
+                    isElectron || !config.glass || (config.glass_tint ?? 0) === 0
+                      ? 'bg-[#06060a]'
+                      : 'bg-[#050507]/95 backdrop-blur-xl'
+                  } flex items-center gap-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.68)]`}
+                >
+                  {renderHudIcon()}
+                  <div className="flex-1 h-1.5 rounded-full bg-white/18 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-white transition-[width] duration-100 ease-out"
+                      style={{ width: `${clampedVal}%` }}
+                    />
+                  </div>
+                  <span className="text-[12px] font-display font-bold text-white tabular-nums w-7 text-right shrink-0">
+                    {clampedVal}
+                  </span>
+                </div>
+              ) : (
+                <div
+                  className={`${
+                    expanded ? 'w-[220px] px-3 py-1.5' : 'w-[258px] px-3.5 py-2'
+                  } rounded-2xl border ${
+                    isElectron || !config.glass || (config.glass_tint ?? 0) === 0
+                      ? 'bg-[#06060a]'
+                      : 'bg-[#050507]/95 backdrop-blur-xl shadow-xl'
+                  }`}
+                  style={{ borderColor: hud.color || 'rgba(255,255,255,0.16)' }}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {renderHudIcon()}
+                    <span className="text-[11px] font-semibold text-white truncate">
+                      {hud.text}
+                    </span>
+                  </div>
+                  {hud.value !== undefined && (
+                    <div className="w-full h-1 rounded-full bg-white/18 mt-1.5 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-white transition-[width] duration-150 ease-out"
+                        style={{ width: `${clampedVal}%` }}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
-          </motion.div>
-        )}
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Desktop Workspace Canvas (shown in Browser/Web preview; hidden in transparent Electron Desktop window) */}
       {!isElectron && (
         <main className="flex-1 w-full max-w-[1120px] mx-auto px-6 py-8 flex flex-col justify-between gap-8">
+          {spotifySuccessBanner && (
+            <div className="rounded-xl bg-[#050507] border border-[#22C55E]/55 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-[#86efac]">
+              <span className="font-semibold">{spotifySuccessBanner}</span>
+              <button
+                type="button"
+                onClick={() => setSpotifySuccessBanner(null)}
+                className="text-[#86efac]/80 hover:text-white cursor-pointer"
+                aria-label="Cerrar notificación de Spotify"
+              >
+                ×
+              </button>
+            </div>
+          )}
           <section className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-white/8 pb-6">
             <div className="space-y-2 max-w-2xl">
               <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-2">
@@ -3297,7 +5667,7 @@ export default function App() {
                 onClick={() => openSettingsTo('mascot')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-white/8 hover:bg-white/14 text-zinc-200 cursor-pointer whitespace-nowrap"
               >
-                <SectionIconSvg id="mascot" className="w-3.5 h-3.5 text-[#a855f7]" />
+                <AppGlyphSvg id="mascot" className="w-4 h-4 shrink-0" />
                 Mascota
               </button>
               <button
@@ -3364,15 +5734,12 @@ export default function App() {
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span
-                      className="w-8 h-8 rounded-[10px] inline-flex items-center justify-center text-white shadow-sm ring-1 ring-inset ring-white/20 transition-transform duration-200 group-hover:scale-105"
-                      style={{
-                        background: `linear-gradient(135deg, ${meta.color}, ${meta.color}cc)`,
-                        boxShadow: `0 6px 14px -6px ${meta.color}99`,
-                      }}
-                    >
-                      <PageIconSvg id={pid} className="w-4 h-4 text-white" />
-                    </span>
+                    <AppIconSquircle
+                      id={pid}
+                      size="card"
+                      active={activePage === pid && expanded && notchVisible}
+                      className="group-hover:scale-[1.08]"
+                    />
                     <span className="text-[11px] text-zinc-500">Abrir</span>
                   </div>
                   <div>
@@ -3486,14 +5853,20 @@ export default function App() {
           activeMascotPose={resolvedMascotPose}
           googleUser={googleUser}
           googleTokenActive={googleTokenActive}
+          googleAuthError={googleAuthError}
           smtcSpotifyActive={player.smtcSpotifyActive}
           spotifyDeviceName={player.spotifyDeviceName}
-          initialSpotifyNotice={spotifyNotice}
+          initialSpotifyNotice={null}
           onGoogleLogin={handleGoogleLogin}
           onGoogleLogout={handleGoogleLogout}
-          onSpotifyConnected={() => {
+          onSpotifyConnected={(profile) => {
             setSpotifyNotice(null);
             player.triggerSpotifyRefresh();
+            if (profile) {
+              announceSpotifyConnected(profile.display_name || profile.id);
+            } else {
+              setSpotifySuccessBanner(null);
+            }
           }}
           onSyncSpotifyDevice={async (target) => {
             const res = await player.syncSpotifyDevice(target);
@@ -3513,6 +5886,7 @@ export default function App() {
             openOcrWithCapture();
           }}
           onPreviewMascotPose={(pid) => triggerMascotBurst(pid, 3200)}
+          ambientPrimaryColor={ambientColors.primary}
         />
       )}
 

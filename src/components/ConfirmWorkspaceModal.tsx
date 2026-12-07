@@ -3,8 +3,10 @@ import { AlertTriangle, X } from 'lucide-react';
 
 export interface PendingWorkspaceAction {
   title: string;
+  subtitle?: string;
   description: string;
   confirmLabel: string;
+  danger?: boolean;
   onConfirm: () => Promise<void> | void;
 }
 
@@ -34,7 +36,13 @@ export const ConfirmWorkspaceModal: React.FC<ConfirmWorkspaceModalProps> = ({
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                action.danger
+                  ? 'bg-red-500/15 text-red-400'
+                  : 'bg-amber-500/15 text-amber-400'
+              }`}
+            >
               <AlertTriangle className="w-4 h-4" />
             </div>
             <div>
@@ -42,7 +50,7 @@ export const ConfirmWorkspaceModal: React.FC<ConfirmWorkspaceModalProps> = ({
                 {action.title}
               </h3>
               <p className="text-[11px] text-zinc-400">
-                Confirmación de Google Workspace
+                {action.subtitle || 'Confirmación de Google Workspace'}
               </p>
             </div>
           </div>
@@ -72,7 +80,11 @@ export const ConfirmWorkspaceModal: React.FC<ConfirmWorkspaceModalProps> = ({
             type="button"
             onClick={onConfirm}
             disabled={busy}
-            className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#7c5cff] hover:bg-[#6d4de8] text-white cursor-pointer disabled:opacity-60"
+            className={`px-4 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-60 ${
+              action.danger
+                ? 'bg-red-600 hover:bg-red-500'
+                : 'bg-[#7c5cff] hover:bg-[#6d4de8]'
+            }`}
           >
             {busy ? 'Procesando' : action.confirmLabel}
           </button>

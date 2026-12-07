@@ -34,11 +34,10 @@ export function mergeConfig(parsed: Partial<AenzoriaConfig>): AenzoriaConfig {
     const tasksIdx = pages.findIndex((p) => p.id === 'tasks');
     const insertAt = tasksIdx >= 0 ? tasksIdx + 1 : 5;
     pages.splice(insertAt, 0, { id: 'rest', on: true });
-    pages = pages.map((p) => (p.id === 'chat' ? { ...p, on: false } : p));
   }
   for (const id of DEFAULT_PAGE_IDS) {
     if (!pages.some((p) => p.id === id)) {
-      pages.push({ id, on: id !== 'chat' });
+      pages.push({ id, on: true });
     }
   }
   merged.pages = pages;
@@ -51,17 +50,132 @@ export function mergeConfig(parsed: Partial<AenzoriaConfig>): AenzoriaConfig {
     merged.pomo_sessions_today = 0;
   }
 
+  if (!parsed._solidBlackMigrated) {
+    merged.glass = false;
+    merged.glass_tint = 0;
+    merged.opacity = 100;
+    merged._solidBlackMigrated = true;
+  }
+
+  if (!parsed._cleanPlayerMigrated) {
+    merged.lyrics_on = false;
+    merged._cleanPlayerMigrated = true;
+  }
+
+  if (!parsed._dock9Migrated) {
+    merged.page_icons = true;
+    const legacyTail = ['today', 'status', 'chat'];
+    const currentTail = merged.pages.slice(-3).map((p) => p.id);
+    const isLegacyOrder =
+      merged.pages.length === 9 &&
+      legacyTail.every((id, idx) => currentTail[idx] === id);
+    if (isLegacyOrder) {
+      const enabledById = new Map(merged.pages.map((p) => [p.id, p.on]));
+      merged.pages = DEFAULT_PAGE_IDS.map((id) => ({
+        id,
+        on: id === 'chat' ? true : enabledById.get(id) ?? true,
+      }));
+    } else {
+      merged.pages = merged.pages.map((p) =>
+        p.id === 'chat' ? { ...p, on: true } : p
+      );
+    }
+    if (
+      (parsed.water_ml ?? 0) === 0 &&
+      parsed.water_on === false &&
+      parsed.water_goal_l === 1.5 &&
+      parsed.water_bottle_ml === 500
+    ) {
+      merged.water_on = true;
+      merged.water_goal_l = 2;
+      merged.water_bottle_ml = 250;
+    }
+    merged._dock9Migrated = true;
+  }
+
+  if (!parsed._hoverCloseMigrated) {
+    if (parsed.auto_close === false && parsed.close_ms === 900) {
+      merged.auto_close = true;
+      merged.close_ms = 300;
+    }
+    merged._hoverCloseMigrated = true;
+  }
+
+  if (!merged.spotify_client_id || !merged.spotify_client_id.trim()) {
+    merged.spotify_client_id = DEFAULT_CONFIG.spotify_client_id;
+  }
+
+  if (typeof merged.offset_y !== 'number' || !Number.isFinite(merged.offset_y)) {
+    merged.offset_y = DEFAULT_CONFIG.offset_y;
+  } else {
+    merged.offset_y = Math.max(0, Math.min(40, Math.round(merged.offset_y)));
+  }
+
+  if (
+    merged.visibility_mode !== 'always' &&
+    merged.visibility_mode !== 'maximized_safe' &&
+    merged.visibility_mode !== 'desktop_only'
+  ) {
+    merged.visibility_mode = DEFAULT_CONFIG.visibility_mode;
+  }
+
+  if (
+    parsed.surface_theme !== 'obsidian' &&
+    parsed.surface_theme !== 'midnight' &&
+    parsed.surface_theme !== 'adaptive'
+  ) {
+    merged.surface_theme = merged.glass ? 'midnight' : 'obsidian';
+  }
+
+  if (
+    merged.corner_roundness !== 'compact' &&
+    merged.corner_roundness !== 'normal' &&
+    merged.corner_roundness !== 'ultra'
+  ) {
+    merged.corner_roundness = DEFAULT_CONFIG.corner_roundness;
+  }
+
+  if (typeof merged.notch_glow_border !== 'boolean') {
+    merged.notch_glow_border = DEFAULT_CONFIG.notch_glow_border;
+  }
+
+  if (typeof merged.notch_shadow !== 'boolean') {
+    merged.notch_shadow = DEFAULT_CONFIG.notch_shadow;
+  }
+
+  if (typeof merged.opacity !== 'number' || !Number.isFinite(merged.opacity)) {
+    merged.opacity = DEFAULT_CONFIG.opacity;
+  } else {
+    merged.opacity = Math.max(75, Math.min(100, Math.round(merged.opacity)));
+  }
+
   return merged;
 }
 
 export function loadConfig(): AenzoriaConfig {
   try {
     const raw = localStorage.getItem(CFG_KEY);
-    if (!raw) return { ...DEFAULT_CONFIG, water_day: todayKey() };
+    if (!raw) {
+      return {
+        ...DEFAULT_CONFIG,
+        water_day: todayKey(),
+        _solidBlackMigrated: true,
+        _cleanPlayerMigrated: true,
+        _dock9Migrated: true,
+        _hoverCloseMigrated: true,
+      };
+    }
     const parsed = JSON.parse(raw) as Partial<AenzoriaConfig>;
     return mergeConfig(parsed);
   } catch {
-    return { ...DEFAULT_CONFIG, water_day: todayKey() };
+    return {
+      ...DEFAULT_CONFIG,
+      water_day: todayKey(),
+      _solidBlackMigrated: true,
+      _cleanPlayerMigrated: true,
+      _dock9Migrated: true,
+      _hoverCloseMigrated: true,
+    };
   }
 }
 
@@ -145,7 +259,7 @@ export function saveClipboardHistory(items: string[], remember: boolean): void {
 
 export function playChime(
   enabled = true,
-  kind: 'notify' | 'done' | 'click' = 'notify'
+  kind: 'notify' | 'done' | 'click' | 'pet' = 'notify'
 ): void {
   if (!enabled || typeof window === 'undefined') return;
   try {
@@ -160,22 +274,27 @@ export function playChime(
     const notes =
       kind === 'done'
         ? [523.25, 659.25, 783.99]
+        : kind === 'pet'
+        ? [659.25, 880, 1046.5]
         : kind === 'click'
         ? [620]
         : [587.33, 880];
+
+    const peakGain = kind === 'pet' ? 0.045 : 0.08;
+    const stepSec = kind === 'pet' ? 0.065 : 0.09;
 
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
-      gain.gain.setValueAtTime(0.0001, now + idx * 0.09);
-      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.09 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.25);
+      osc.frequency.setValueAtTime(freq, now + idx * stepSec);
+      gain.gain.setValueAtTime(0.0001, now + idx * stepSec);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + idx * stepSec + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * stepSec + 0.24);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now + idx * 0.09);
-      osc.stop(now + idx * 0.09 + 0.28);
+      osc.start(now + idx * stepSec);
+      osc.stop(now + idx * stepSec + 0.27);
     });
 
     setTimeout(() => {

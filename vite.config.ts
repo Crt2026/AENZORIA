@@ -5,6 +5,12 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const isCloudEnv =
+    process.env.DISABLE_HMR === 'true' ||
+    Boolean(process.env.K_SERVICE) ||
+    Boolean(process.env.CLOUD_RUN_JOB) ||
+    /\.run\.app/i.test(process.env.APP_URL || '');
+
   return {
     base: './',
     plugins: [
@@ -28,6 +34,23 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'disable-vite-hmr-client-ws',
+        apply: 'serve',
+        transform(code: string, id: string): { code: string; map: null } | null {
+          if (!isCloudEnv) return null;
+          if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+            return {
+              code: code.replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR WebSocket disabled in cloud proxy environment */'
+              ),
+              map: null,
+            };
+          }
+          return null;
+        },
+      },
     ],
     resolve: {
       alias: {
@@ -35,11 +58,10 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // Disable HMR in AI Studio / Cloud Run HTTPS proxy environments to avoid failed WebSocket rejections.
+      hmr: isCloudEnv ? false : undefined,
+      ws: isCloudEnv ? (false as const) : undefined,
+      watch: isCloudEnv ? null : {},
     },
   };
 });

@@ -240,8 +240,8 @@
           <span>Descargar AENZORIA 1.5.2 (.zip)</span>
         </a>
         <a
-          href="/download/AENZORIA-1.5.2-proyecto.zip"
-          download="AENZORIA-1.5.2-proyecto.zip"
+          href="/api/download-zip"
+          download="AENZORIA-1.5.2-win.zip"
           class="copy-btn"
           style="padding: 13px 18px; border-radius: 14px; text-decoration: none; font-size: 13px; font-weight: 600;"
         >
@@ -322,17 +322,17 @@
               var mb = (data.zipBytes / (1024 * 1024)).toFixed(1);
               metaEl.textContent = 'AENZORIA-1.5.2-win.zip (' + mb + ' MB) · Contiene AENZORIASetup.exe';
             } else {
-              ctaEl.href = '/download/AENZORIA-1.5.2-proyecto.zip';
-              ctaEl.download = 'AENZORIA-1.5.2-proyecto.zip';
+              ctaEl.href = '/api/download-zip';
+              ctaEl.download = 'AENZORIA-1.5.2-win.zip';
               ctaEl.textContent = 'Descargar AENZORIA 1.5.2 para PC (.zip)';
-              metaEl.textContent = 'Incluye ABRIR_AENZORIA.bat y COMPILAR_AENZORIA.bat · Windows 10/11 (x64)';
+              metaEl.textContent = 'Incluye INSTALAR_AENZORIA.bat, ABRIR_AENZORIA.bat y COMPILAR_AENZORIA.bat · Windows 10/11 (x64)';
               noticeEl.style.display = 'block';
-              noticeEl.textContent = 'Descomprime el ZIP en tu PC y abre COMPILAR_AENZORIA.bat para generar AENZORIASetup.exe, o ABRIR_AENZORIA.bat para iniciarlo al instante.';
+              noticeEl.textContent = 'Descomprime el ZIP en tu PC y abre INSTALAR_AENZORIA.bat para instalarlo, COMPILAR_AENZORIA.bat para generar AENZORIASetup.exe o ABRIR_AENZORIA.bat para iniciarlo al instante.';
             }
           })
           .catch(function () {
-            ctaEl.href = '/download/AENZORIA-1.5.2-proyecto.zip';
-            ctaEl.download = 'AENZORIA-1.5.2-proyecto.zip';
+            ctaEl.href = '/api/download-zip';
+            ctaEl.download = 'AENZORIA-1.5.2-win.zip';
             shaEl.textContent = 'Ejecuta COMPILAR_AENZORIA.bat en Windows para generar AENZORIASetup.exe y su hash SHA-256.';
           });
 

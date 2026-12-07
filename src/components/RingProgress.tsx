@@ -9,7 +9,7 @@ interface RingProgressProps {
   sublabel?: string;
 }
 
-export const RingProgress: React.FC<RingProgressProps> = ({
+export const RingProgress: React.FC<RingProgressProps> = React.memo(({
   value,
   size = 32,
   strokeWidth = 3.5,
@@ -90,4 +90,4 @@ export const RingProgress: React.FC<RingProgressProps> = ({
       )}
     </div>
   );
-};
+});

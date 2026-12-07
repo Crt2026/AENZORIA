@@ -1,32 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import {
-  ArrowLeft,
-  Disc3,
-  ExternalLink,
-  FileText,
-  Laptop,
   Loader2,
+  MessageSquareQuote,
+  Minus,
+  Music2,
   Pause,
   Play,
+  Plus,
   Repeat,
-  Search,
   Shuffle,
   SkipBack,
   SkipForward,
-  Upload,
   Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { TrackItem } from '../../types/aenzoria';
+import { SmtcSessionSummary } from '../../types/electron';
 import { LyricsSyncData } from '../../hooks/useLyricsSync';
 import { DominantColors } from '../../utils/colorExtract';
-import {
-  fetchSpotifyLibraryTracks,
-  searchSpotifyTracks,
-  SpotifyTrackSummary,
-} from '../../services/spotify';
+import { AudioVisualizer } from '../AudioVisualizer';
 
 interface MusicPageProps {
   tracks: TrackItem[];
@@ -35,29 +29,39 @@ interface MusicPageProps {
   playing: boolean;
   positionSec: number;
   durationSec: number;
-  shuffle: boolean;
-  repeat: boolean;
+  shuffle?: boolean;
+  repeat?: boolean;
   volume: number;
   muted?: boolean;
   lyricsOn: boolean;
+  lyricsOffset?: number;
   lyricsData: LyricsSyncData;
   ambientColors: DominantColors;
   spotifyConnected?: boolean;
   spotifySdkReady?: boolean;
   spotifyBusy?: boolean;
   smtcSpotifyActive?: boolean;
+  smtcChromeActive?: boolean;
+  smtcSourceLabel?: string;
+  smtcSessions?: SmtcSessionSummary[];
+  activeSmtcSessionId?: string;
   spotifyDeviceName?: string | null;
   spotifyNotice?: string | null;
+  spotifySuccessBanner?: string | null;
+  onDismissSpotifyBanner?: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
   onSeek: (sec: number) => void;
   onVolumeChange: (vol: number) => void;
   onToggleMute?: () => void;
-  onToggleShuffle: () => void;
-  onToggleRepeat: () => void;
+  onToggleShuffle?: () => void;
+  onToggleRepeat?: () => void;
   onToggleLyricsPanel: () => void;
-  onUploadAudio: (files: FileList | File[]) => void;
+  onChangeLyricsOffset?: (nextOffset: number) => void;
+  onSelectSmtcSession?: (appId: string) => void;
+  onPrevPage?: () => void;
+  onNextPage?: () => void;
   onConnectSpotify?: () => void;
   onPlaySpotifyUri?: (uri: string) => Promise<void> | void;
   onOpenSpotify?: (uri?: string) => void;
@@ -66,33 +70,33 @@ interface MusicPageProps {
   ) => Promise<{ ok: boolean; deviceName?: string; message: string }>;
 }
 
-function fmtTime(sec: number): string {
+function fmtTime2(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   const m = Math.floor(s / 60);
   const r = s % 60;
-  return `${m}:${String(r).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
-export const MusicPage: React.FC<MusicPageProps> = ({
+export const MusicPage: React.FC<MusicPageProps> = React.memo(({
   tracks,
   activeTrack,
   currentIndex,
   playing,
   positionSec,
   durationSec,
-  shuffle,
-  repeat,
+  shuffle = false,
+  repeat = false,
   volume,
   muted = false,
   lyricsOn,
+  lyricsOffset = 0.3,
   lyricsData,
   ambientColors,
-  spotifyConnected = false,
-  spotifySdkReady = false,
-  spotifyBusy = false,
   smtcSpotifyActive = false,
-  spotifyDeviceName = null,
-  spotifyNotice = null,
+  smtcChromeActive = false,
+  smtcSourceLabel = '',
+  smtcSessions = [],
+  activeSmtcSessionId = '',
   onTogglePlay,
   onPrev,
   onNext,
@@ -102,23 +106,54 @@ export const MusicPage: React.FC<MusicPageProps> = ({
   onToggleShuffle,
   onToggleRepeat,
   onToggleLyricsPanel,
-  onUploadAudio,
-  onConnectSpotify,
-  onPlaySpotifyUri,
-  onOpenSpotify,
-  onSyncSpotifyDevice,
+  onChangeLyricsOffset,
+  onSelectSmtcSession,
 }) => {
   const track = activeTrack || tracks[currentIndex] || tracks[0] || null;
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const lyricsScrollRef = useRef<HTMLDivElement>(null);
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const progressFillRef = useRef<HTMLDivElement | null>(null);
+  const seekBarRef = useRef<HTMLDivElement | null>(null);
+  const progressAnchorRef = useRef<{ pos: number; ts: number }>({
+    pos: positionSec,
+    ts: typeof performance !== 'undefined' ? performance.now() : 0,
+  });
 
-  const [browseSpotify, setBrowseSpotify] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [spotifyTracks, setSpotifyTracks] = useState<SpotifyTrackSummary[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
-  const [listError, setListError] = useState('');
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
+  const [hoverSeek, setHoverSeek] = useState<{ sec: number; pct: number } | null>(null);
+  const [volHovered, setVolHovered] = useState(false);
+  const [volSliding, setVolSliding] = useState(false);
+
+  useEffect(() => {
+    setScrubSec(null);
+    setHoverSeek(null);
+  }, [track?.id, track?.title]);
+
+  useEffect(() => {
+    progressAnchorRef.current = {
+      pos: positionSec,
+      ts: performance.now(),
+    };
+  }, [positionSec, track?.id, track?.title]);
+
+  // Smooth 60 FPS GPU-composited progress bar interpolation while playing
+  useEffect(() => {
+    const el = progressFillRef.current;
+    if (!el || !playing || durationSec <= 0 || scrubSec !== null) return;
+    let rafId = 0;
+    const step = (now: number) => {
+      const anchor = progressAnchorRef.current;
+      const livePos = Math.min(
+        durationSec,
+        Math.max(0, anchor.pos + Math.max(0, (now - anchor.ts) / 1000))
+      );
+      const ratio = Math.min(1, Math.max(0, livePos / durationSec));
+      el.style.transform = `scaleX(${ratio.toFixed(5)})`;
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [durationSec, playing, scrubSec]);
 
   useEffect(() => {
     if (lyricsScrollRef.current) {
@@ -126,11 +161,11 @@ export const MusicPage: React.FC<MusicPageProps> = ({
     }
   }, [track?.title, track?.artist, lyricsOn]);
 
+  // Smoothly auto-center active karaoke line inside the Lyrics panel
   useEffect(() => {
     const container = lyricsScrollRef.current;
     const activeEl = activeLineRef.current;
     if (
-      !playing ||
       !lyricsOn ||
       lyricsData.lrcLines.length === 0 ||
       lyricsData.activeIndex < 0 ||
@@ -147,531 +182,570 @@ export const MusicPage: React.FC<MusicPageProps> = ({
       top: Math.max(0, targetTop),
       behavior: 'smooth',
     });
-  }, [lyricsData.activeIndex, lyricsData.lrcLines.length, lyricsOn, playing]);
-
-  useEffect(() => {
-    if (!browseSpotify || !spotifyConnected) return;
-    if (searchQuery.trim()) return;
-    let cancelled = false;
-    setLoadingList(true);
-    setListError('');
-    fetchSpotifyLibraryTracks(12)
-      .then((list) => {
-        if (!cancelled) setSpotifyTracks(list);
-      })
-      .catch(() => {
-        if (!cancelled) setListError('No se pudo cargar tu biblioteca.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingList(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [browseSpotify, spotifyConnected, searchQuery]);
-
-  const handleRunSearch = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const q = searchQuery.trim();
-    if (!q) return;
-    setLoadingList(true);
-    setListError('');
-    try {
-      const results = await searchSpotifyTracks(q, 12);
-      setSpotifyTracks(results);
-      if (results.length === 0) {
-        setListError('Sin resultados en Spotify.');
-      }
-    } catch {
-      setListError('Error buscando en Spotify.');
-    } finally {
-      setLoadingList(false);
-    }
-  };
+  }, [lyricsData.activeIndex, lyricsData.lrcLines.length, lyricsOn]);
 
   const VolIcon =
     muted || volume === 0 ? VolumeX : volume < 45 ? Volume1 : Volume2;
   const accentPrimary =
-    ambientColors.primary || track?.coverColor || '#ff4d6d';
+    ambientColors.primary || track?.coverColor || '#22c55e';
+  const accentSecondary = ambientColors.secondary || '#3a7ad0';
   const hasKnownDuration = durationSec > 0;
+  const effectivePosSec = scrubSec !== null ? scrubSec : positionSec;
   const progressPct = hasKnownDuration
-    ? Math.min(100, Math.max(0, (positionSec / durationSec) * 100))
+    ? Math.min(100, Math.max(0, (effectivePosSec / durationSec) * 100))
     : 0;
-  const remainingSec = hasKnownDuration ? Math.max(0, durationSec - positionSec) : 0;
+  const remainingSec = hasKnownDuration
+    ? Math.max(0, durationSec - effectivePosSec)
+    : 0;
+  const displayVol = muted ? 0 : Math.max(0, Math.min(100, volume));
+  const hasTrack = Boolean(track?.title);
+  const showVolReadout = volHovered || volSliding;
 
-  if (browseSpotify && spotifyConnected) {
-    return (
-      <div className="h-full min-h-0 px-1.5 py-0.5 flex flex-col gap-1.5">
-        <form
-          onSubmit={handleRunSearch}
-          className="flex items-center gap-1.5 shrink-0"
+  const tooltipSec =
+    scrubSec !== null
+      ? scrubSec
+      : hoverSeek !== null
+      ? hoverSeek.sec
+      : null;
+  const tooltipPct =
+    scrubSec !== null
+      ? progressPct
+      : hoverSeek !== null
+      ? hoverSeek.pct
+      : progressPct;
+
+  const sourceDotColor = smtcSpotifyActive
+    ? '#22c55e'
+    : smtcChromeActive
+    ? '#ef4444'
+    : track?.source === 'local'
+    ? '#f43f5e'
+    : '#38bdf8';
+
+  const sourceDisplayLabel = smtcSpotifyActive
+    ? 'Spotify'
+    : smtcChromeActive
+    ? 'Chrome'
+    : smtcSourceLabel || (track?.source === 'local' ? 'Local' : '');
+
+  const handleSeekPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!hasKnownDuration || !seekBarRef.current) return;
+    const rect = seekBarRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    setHoverSeek({
+      sec: ratio * durationSec,
+      pct: ratio * 100,
+    });
+  };
+
+  const adjustOffset = (delta: number) => {
+    if (!onChangeLyricsOffset) return;
+    const next = Math.max(-5, Math.min(5, Math.round((lyricsOffset + delta) * 10) / 10));
+    onChangeLyricsOffset(next);
+  };
+
+  const formattedOffset =
+    lyricsOffset === 0
+      ? '0.0s'
+      : `${lyricsOffset > 0 ? '+' : ''}${lyricsOffset.toFixed(1)}s`;
+
+  const playerControlsColumn = (
+    <div
+      className={`h-full min-h-0 flex flex-col justify-between relative z-10 ${
+        lyricsOn ? 'w-[228px] shrink-0 py-0.5' : 'w-full px-1.5 py-0.5'
+      }`}
+    >
+      {/* Top Row: Large Rounded Square Cover + Title/Artist + Source & Session Switcher */}
+      <div className="flex items-center gap-3 min-w-0">
+        <div
+          className={`relative ${
+            lyricsOn
+              ? 'w-[58px] h-[58px] rounded-[13px]'
+              : 'w-[64px] h-[64px] rounded-[15px]'
+          } shrink-0 flex items-center justify-center overflow-hidden bg-[#171822] ring-1 ring-white/15 transition-[box-shadow,transform] duration-300`}
+          style={{
+            boxShadow:
+              playing && hasTrack
+                ? `0 12px 26px -8px ${accentPrimary}88, 0 0 0 1px ${accentPrimary}44`
+                : '0 8px 18px -8px rgba(0,0,0,0.75)',
+          }}
+        >
+          {track?.artworkUrl ? (
+            <img
+              src={track.artworkUrl}
+              alt={track.title}
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <Music2 className="w-6 h-6 text-zinc-500" strokeWidth={1.75} />
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="text-[14.5px] font-display font-bold text-white truncate leading-snug">
+              {track?.title || 'Not Playing'}
+            </div>
+            {hasTrack && (
+              <AudioVisualizer
+                isPlaying={playing}
+                color={accentPrimary}
+                secondaryColor={accentSecondary}
+                volume={volume}
+                muted={muted}
+                size="card"
+                tintMode="tinted"
+              />
+            )}
+          </div>
+
+          {(() => {
+            const albumTag =
+              track?.album &&
+              track.album !== 'Windows Media' &&
+              track.album !== 'Google Chrome' &&
+              track.album !== 'Biblioteca local'
+                ? track.album
+                : '';
+            const subtitle = [track?.artist, albumTag].filter(Boolean).join(' · ');
+            return subtitle ? (
+              <div className="text-[11px] text-zinc-300/80 truncate leading-snug">
+                {subtitle}
+              </div>
+            ) : null;
+          })()}
+
+          {/* Live source indicator + multi-session switcher when multiple apps play/exist */}
+          {hasTrack && (sourceDisplayLabel || smtcSessions.length > 1) && (
+            <div className="flex items-center gap-2 pt-0.5 min-w-0">
+              {smtcSessions.length > 1 && onSelectSmtcSession ? (
+                <div className="inline-flex items-center gap-1 min-w-0 overflow-x-auto">
+                  {smtcSessions.slice(0, 3).map((sess) => {
+                    const isSelected =
+                      activeSmtcSessionId === sess.id ||
+                      (!activeSmtcSessionId && sess.label === sourceDisplayLabel);
+                    const isSpot = sess.id.toLowerCase().includes('spotify');
+                    const isChr = sess.id.toLowerCase().includes('chrome');
+                    const dotCol = isSpot ? '#22c55e' : isChr ? '#3b82f6' : '#a855f7';
+                    return (
+                      <button
+                        key={sess.id}
+                        type="button"
+                        onClick={() => onSelectSmtcSession(sess.id)}
+                        title={`Cambiar fuente a ${sess.label}: ${sess.title}`}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9.5px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-white/15 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/8'
+                        }`}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: dotCol }}
+                        />
+                        <span>{sess.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 text-[10px] font-medium whitespace-nowrap shrink-0">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={
+                      smtcChromeActive
+                        ? {
+                            background:
+                              'linear-gradient(135deg, #3b82f6 0%, #ef4444 100%)',
+                          }
+                        : { backgroundColor: sourceDotColor }
+                    }
+                  />
+                  <span
+                    className={
+                      smtcSpotifyActive
+                        ? 'text-[#4ade80]'
+                        : smtcChromeActive
+                        ? 'text-[#93c5fd]'
+                        : 'text-zinc-400'
+                    }
+                  >
+                    {sourceDisplayLabel}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Middle Row: 60 FPS Seek Bar with Exact-Second Hover Tooltip */}
+      <div className="flex items-center gap-2 pt-0.5">
+        <span className="text-[11px] font-mono-tabular text-zinc-400 w-9 text-right shrink-0">
+          {fmtTime2(effectivePosSec)}
+        </span>
+        <div
+          ref={seekBarRef}
+          onPointerMove={handleSeekPointerMove}
+          onPointerLeave={() => setHoverSeek(null)}
+          className="group relative flex-1 h-4 flex items-center cursor-pointer min-w-0"
+        >
+          {hasKnownDuration && tooltipSec !== null && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-5 -translate-x-1/2 z-20 px-1.5 py-0.5 rounded bg-[#0c0e16]/95 border border-white/15 text-[9.5px] font-mono-tabular text-white whitespace-nowrap shadow-md"
+              style={{ left: `${Math.max(8, Math.min(92, tooltipPct))}%` }}
+            >
+              {fmtTime2(tooltipSec)}
+            </div>
+          )}
+
+          <div className="w-full h-[4.5px] rounded-full bg-white/18 overflow-hidden">
+            <div
+              ref={progressFillRef}
+              className={`w-full h-full rounded-full origin-left ${
+                playing && scrubSec === null
+                  ? 'will-change-transform'
+                  : 'transition-transform duration-150 ease-linear'
+              }`}
+              style={{
+                transform: `scaleX(${Math.max(0, Math.min(1, progressPct / 100))})`,
+                background:
+                  playing || scrubSec !== null
+                    ? `linear-gradient(90deg, #ffffff 65%, ${accentPrimary})`
+                    : '#8e8e93',
+              }}
+            />
+          </div>
+
+          {hasKnownDuration && (
+            <span
+              aria-hidden="true"
+              className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white pointer-events-none shadow-[0_0_8px_rgba(255,255,255,0.65)] transition-opacity duration-150 ${
+                scrubSec !== null
+                  ? 'opacity-100 scale-110'
+                  : 'opacity-0 group-hover:opacity-100'
+              }`}
+              style={{ left: `${progressPct}%` }}
+            />
+          )}
+
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, durationSec)}
+            step={0.5}
+            disabled={!hasKnownDuration}
+            value={Math.min(effectivePosSec, durationSec || 1)}
+            onPointerDown={() => setScrubSec(positionSec)}
+            onChange={(e) => setScrubSec(Number(e.target.value))}
+            onPointerUp={(e) => {
+              const target = Number((e.target as HTMLInputElement).value);
+              setScrubSec(null);
+              onSeek(target);
+            }}
+            onKeyUp={(e) => {
+              const target = Number((e.target as HTMLInputElement).value);
+              setScrubSec(null);
+              onSeek(target);
+            }}
+            aria-label="Progreso de reproducción"
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default"
+          />
+        </div>
+        <span className="text-[11px] font-mono-tabular text-zinc-400 w-10 shrink-0">
+          -{fmtTime2(remainingSec)}
+        </span>
+      </div>
+
+      {/* Bottom Row: Lyrics Left · Shuffle / Prev / Elastic Play-Pause / Next / Repeat · Volume + % + Mute */}
+      <div className="flex items-center justify-between gap-1 pb-0.5">
+        <button
+          type="button"
+          onClick={onToggleLyricsPanel}
+          title="Letras sincronizadas"
+          aria-label="Letras"
+          className={`p-1 rounded-lg transition-colors active:scale-90 cursor-pointer shrink-0 ${
+            lyricsOn
+              ? 'text-white bg-white/14'
+              : 'text-zinc-400 hover:text-white hover:bg-white/8'
+          }`}
+        >
+          <MessageSquareQuote className="w-[15px] h-[15px]" strokeWidth={1.75} />
+        </button>
+
+        <div
+          className={`flex items-center justify-center ${
+            lyricsOn ? 'gap-1.5' : 'gap-2.5'
+          }`}
         >
           <button
             type="button"
-            onClick={() => setBrowseSpotify(false)}
-            title="Volver al reproductor"
-            className="p-1 rounded-lg bg-white/8 hover:bg-white/14 text-zinc-200 cursor-pointer shrink-0"
+            onClick={onToggleShuffle}
+            aria-label="Aleatorio"
+            aria-pressed={shuffle}
+            title="Modo aleatorio"
+            className={`p-1 rounded-md transition-colors active:scale-90 cursor-pointer ${
+              shuffle
+                ? 'text-white bg-white/10'
+                : 'text-zinc-500 hover:text-zinc-200'
+            }`}
+            style={shuffle ? { color: accentPrimary } : undefined}
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <Shuffle className="w-[13.5px] h-[13.5px]" strokeWidth={1.75} />
           </button>
-          <div className="relative flex-1 min-w-0">
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar canción o artista en Spotify..."
-              className="w-full bg-white/8 border border-white/10 rounded-lg pl-2.5 pr-7 py-1 text-[11px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#1db954]"
-            />
-            <button
-              type="submit"
-              aria-label="Buscar"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-[#1db954] cursor-pointer"
-            >
-              <Search className="w-3 h-3" />
-            </button>
-          </div>
-          {onOpenSpotify && (
-            <button
-              type="button"
-              onClick={() => onOpenSpotify(track?.spotifyUri)}
-              title="Abrir app Spotify"
-              className="p-1 rounded-lg bg-[#1db954]/15 hover:bg-[#1db954]/25 text-[#1db954] cursor-pointer shrink-0"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </form>
 
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
-          {loadingList ? (
-            <div className="h-full flex items-center justify-center gap-1.5 text-[11px] text-zinc-300">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1db954]" />
-              <span>Cargando biblioteca de Spotify</span>
-            </div>
-          ) : listError ? (
-            <div className="h-full flex items-center justify-center text-[11px] text-zinc-300 text-center px-3">
-              {listError}
-            </div>
-          ) : spotifyTracks.length === 0 ? (
-            <div className="h-full flex items-center justify-center text-[11px] text-zinc-400">
-              Escribe un nombre arriba para buscar en Spotify.
-            </div>
-          ) : (
-            spotifyTracks.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={async () => {
-                  try {
-                    await onPlaySpotifyUri?.(item.uri);
-                    setBrowseSpotify(false);
-                  } catch (err) {
-                    setListError(
-                      err instanceof Error
-                        ? err.message
-                        : 'No se pudo reproducir la canción.'
-                    );
-                  }
-                }}
-                className="w-full flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-white/10 text-left transition-colors cursor-pointer group"
-              >
-                <div className="w-7 h-7 rounded-md bg-white/8 overflow-hidden shrink-0 flex items-center justify-center">
-                  {item.artworkUrl ? (
-                    <img
-                      src={item.artworkUrl}
-                      alt={item.title}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <Disc3 className="w-3 h-3 text-zinc-400" />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-medium text-white truncate">
-                    {item.title}
-                  </div>
-                  <div className="text-[10px] text-zinc-400 truncate">
-                    {item.artist}
-                  </div>
-                </div>
-                <Play className="w-3 h-3 text-[#1db954] opacity-70 group-hover:opacity-100 shrink-0 fill-current" />
-              </button>
-            ))
-          )}
+          <motion.button
+            type="button"
+            onClick={onPrev}
+            whileHover={{ scale: 1.1 }}
+            whileTap={{ scale: 0.86 }}
+            aria-label="Anterior"
+            title="Canción anterior"
+            className={`p-1 transition-colors cursor-pointer ${
+              hasTrack
+                ? 'text-zinc-200 hover:text-white'
+                : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            <SkipBack className="w-[16px] h-[16px]" strokeWidth={1.75} />
+          </motion.button>
+
+          <motion.button
+            type="button"
+            onClick={onTogglePlay}
+            whileHover={{ scale: 1.09 }}
+            whileTap={{ scale: 0.84 }}
+            transition={{ type: 'spring', stiffness: 560, damping: 20 }}
+            aria-label={playing ? 'Pausar' : 'Reproducir'}
+            title={playing ? 'Pausar' : 'Reproducir'}
+            className="w-7 h-7 rounded-full flex items-center justify-center bg-white text-black shadow-[0_4px_14px_rgba(255,255,255,0.28)] cursor-pointer shrink-0"
+          >
+            {playing ? (
+              <Pause className="w-[14px] h-[14px] fill-current" strokeWidth={1.75} />
+            ) : (
+              <Play className="w-[14px] h-[14px] fill-current ml-0.5" strokeWidth={1.75} />
+            )}
+          </motion.button>
+
+          <motion.button
+            type="button"
+            onClick={onNext}
+            whileHover={{ scale: 1.1 }}
+            whileTap={{ scale: 0.86 }}
+            aria-label="Siguiente"
+            title="Siguiente canción"
+            className={`p-1 transition-colors cursor-pointer ${
+              hasTrack
+                ? 'text-zinc-200 hover:text-white'
+                : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            <SkipForward className="w-[16px] h-[16px]" strokeWidth={1.75} />
+          </motion.button>
+
+          <button
+            type="button"
+            onClick={onToggleRepeat}
+            aria-label="Repetir"
+            aria-pressed={repeat}
+            title="Repetir"
+            className={`p-1 rounded-md transition-colors active:scale-90 cursor-pointer ${
+              repeat
+                ? 'text-white bg-white/10'
+                : 'text-zinc-500 hover:text-zinc-200'
+            }`}
+            style={repeat ? { color: accentPrimary } : undefined}
+          >
+            <Repeat className="w-[13.5px] h-[13.5px]" strokeWidth={1.75} />
+          </button>
         </div>
+
+        {/* Integrated Volume Slider + Visible % Indicator While Sliding + Quick Mute */}
+        <div
+          className="relative flex items-center gap-1 shrink-0"
+          onMouseEnter={() => setVolHovered(true)}
+          onMouseLeave={() => {
+            if (!volSliding) setVolHovered(false);
+          }}
+        >
+          {showVolReadout && (
+            <span className="text-[10px] font-mono-tabular text-zinc-200 whitespace-nowrap shrink-0">
+              {displayVol}%
+            </span>
+          )}
+          {(!lyricsOn || showVolReadout) && (
+            <div
+              className={`relative h-4 flex items-center cursor-pointer ${
+                lyricsOn ? 'w-10' : 'w-12'
+              }`}
+            >
+              <div className="w-full h-1 rounded-full bg-white/20 overflow-hidden">
+                <div
+                  className="w-full h-full rounded-full origin-left transition-transform duration-75"
+                  style={{
+                    backgroundColor: 'var(--accent-color, #ffffff)',
+                    transform: `scaleX(${Math.max(0, Math.min(1, displayVol / 100))})`,
+                  }}
+                />
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={displayVol}
+                onPointerDown={() => setVolSliding(true)}
+                onPointerUp={() => setVolSliding(false)}
+                onBlur={() => setVolSliding(false)}
+                onChange={(e) => onVolumeChange(Number(e.target.value))}
+                aria-label="Volumen maestro"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              />
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onToggleMute}
+            title={muted ? 'Activar sonido' : `Silenciar (${displayVol}%)`}
+            aria-label={muted ? 'Activar sonido' : 'Silenciar'}
+            className={`p-1 rounded-md transition-colors active:scale-90 cursor-pointer shrink-0 ${
+              muted || volume === 0
+                ? 'text-rose-400 bg-rose-500/12'
+                : 'text-zinc-300 hover:text-white hover:bg-white/8'
+            }`}
+          >
+            <VolIcon className="w-[15px] h-[15px]" strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (!lyricsOn) {
+    return (
+      <div className="relative h-full min-h-0 w-full overflow-hidden rounded-xl">
+        {hasTrack && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-35 transition-[background,opacity] duration-500"
+            style={{
+              background: `radial-gradient(circle at 18% 24%, ${accentPrimary}70 0%, transparent 58%), radial-gradient(circle at 86% 84%, ${accentSecondary}5a 0%, transparent 56%)`,
+            }}
+          />
+        )}
+        {playerControlsColumn}
       </div>
     );
   }
 
   return (
-    <div
-      className={`h-full min-h-0 px-1.5 py-0.5 ${
-        lyricsOn ? 'grid grid-cols-2 gap-3' : 'flex flex-col justify-between'
-      }`}
-    >
-      {/* MAIN / LEFT HALF: Rounded Cover + Title/Artist + Seekbar + Controls + Lyrics toggle */}
-      <div className="min-w-0 min-h-0 flex flex-col justify-between gap-2">
-        {/* Track Info Row */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            className={`${
-              lyricsOn ? 'w-11 h-11 rounded-xl' : 'w-14 h-14 rounded-xl'
-            } shrink-0 border border-white/10 flex items-center justify-center overflow-hidden relative`}
-            style={{
-              background: track?.artworkUrl
-                ? '#14141d'
-                : 'linear-gradient(135deg, #27273b 0%, #14141e 100%)',
-            }}
-          >
-            {track?.artworkUrl ? (
-              <img
-                src={track.artworkUrl}
-                alt={track.title}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <Disc3
-                className={`${
-                  lyricsOn ? 'w-4 h-4' : 'w-5 h-5'
-                } text-zinc-400`}
-              />
-            )}
-          </div>
+    <div className="relative h-full min-h-0 flex items-center gap-3 px-1 overflow-hidden">
+      {/* Adaptive album ambient glow inside the Lyrics card */}
+      {hasTrack && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[85%] opacity-34 transition-[background,opacity] duration-500"
+          style={{
+            background: `linear-gradient(90deg, ${accentPrimary}, ${accentSecondary} 55%, ${accentPrimary})`,
+            WebkitMaskImage:
+              'linear-gradient(to top, #000, rgba(0,0,0,0.45) 35%, transparent 82%)',
+            maskImage:
+              'linear-gradient(to top, #000, rgba(0,0,0,0.45) 35%, transparent 82%)',
+          }}
+        />
+      )}
 
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-display font-bold text-white truncate leading-tight">
-              {track?.title || 'Sin reproducción activa'}
-            </div>
-            <div className="text-[11px] text-zinc-300 truncate mt-0.5">
-              {track?.artist ||
-                (spotifyConnected
-                  ? spotifySdkReady
-                    ? 'AENZORIA Spotify · Listo'
-                    : smtcSpotifyActive
-                    ? 'Spotify Desktop PC sincronizado'
-                    : 'Spotify conectado'
-                  : smtcSpotifyActive
-                  ? 'Spotify Desktop PC · En vivo'
-                  : 'Reproduce en Spotify Desktop o carga audio')}
-            </div>
-            {spotifyNotice && !lyricsOn && (
-              <div className="mt-1 text-[10px] leading-tight text-amber-300 bg-amber-500/15 border border-amber-400/30 rounded-md px-2 py-0.5 truncate" title={spotifyNotice}>
-                {spotifyNotice}
-              </div>
-            )}
-            {!lyricsOn && (
-              <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Cargar audio local"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-white/10 hover:bg-white/16 text-zinc-100 border border-white/10 cursor-pointer transition-colors"
-                >
-                  <Upload className="w-2.5 h-2.5" />
-                  Audio
-                </button>
-                {!spotifyConnected && onConnectSpotify ? (
-                  <button
-                    type="button"
-                    disabled={spotifyBusy}
-                    onClick={onConnectSpotify}
-                    title="Iniciar sesión en Spotify"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#1db954]/22 hover:bg-[#1db954]/35 text-[#4ade80] border border-[#1db954]/40 cursor-pointer transition-colors disabled:opacity-50"
-                  >
-                    {spotifyBusy ? 'Conectando' : 'Conectar Spotify'}
-                  </button>
-                ) : spotifyConnected ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBrowseSpotify(true);
-                        window.setTimeout(() => searchInputRef.current?.focus(), 60);
-                      }}
-                      title="Buscar y reproducir en Spotify"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#1db954]/22 hover:bg-[#1db954]/35 text-[#4ade80] border border-[#1db954]/40 cursor-pointer transition-colors"
-                    >
-                      <Search className="w-2.5 h-2.5" />
-                      Spotify
-                    </button>
-                    {onSyncSpotifyDevice && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSyncSpotifyDevice(
-                            spotifyDeviceName === 'AENZORIA Notch'
-                              ? 'desktop'
-                              : 'notch'
-                          ).catch(() => {})
-                        }
-                        title={
-                          spotifyDeviceName === 'AENZORIA Notch'
-                            ? 'Sincronizar con Spotify Desktop PC'
-                            : 'Traer reproducción al Notch'
-                        }
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-white/10 hover:bg-white/16 text-zinc-100 cursor-pointer transition-colors"
-                      >
-                        <Laptop className="w-2.5 h-2.5 text-[#1db954]" />
-                        {spotifyDeviceName === 'AENZORIA Notch' ? 'PC' : 'Sync'}
-                      </button>
-                    )}
-                    {onOpenSpotify && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenSpotify(track?.spotifyUri)}
-                        title="Abrir aplicación Spotify"
-                        className="p-0.5 rounded-md text-zinc-300 hover:text-[#1db954] hover:bg-white/10 cursor-pointer transition-colors"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    )}
-                  </>
-                ) : null}
-                {(track?.source || smtcSpotifyActive) && (
-                  <span className="text-[9px] font-semibold text-[#4ade80] uppercase tracking-wider">
-                    {track?.source === 'smtc'
-                      ? smtcSpotifyActive
-                        ? 'Spotify PC'
-                        : 'Windows'
-                      : track?.source === 'spotify'
-                      ? spotifyDeviceName === 'AENZORIA Notch'
-                        ? 'Notch'
-                        : 'Spotify PC'
-                      : 'Local'}
-                  </span>
-                )}
-              </div>
-            )}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="audio/*"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files?.length) onUploadAudio(e.target.files);
-                e.target.value = '';
-              }}
-            />
-          </div>
-        </div>
+      {playerControlsColumn}
 
-        {/* Progress Bar with 0:00 and -0:00 */}
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-mono-tabular text-zinc-300 w-7 text-right shrink-0">
-            {fmtTime(positionSec)}
+      {/* 1px vertical divider */}
+      <div className="relative z-10 w-px self-stretch my-2 bg-white/12 shrink-0" />
+
+      {/* Right Column: Real-Time Offset Bar + Centered Karaoke Lyrics */}
+      <div className="relative z-10 flex-1 min-w-0 h-full flex flex-col">
+        <div className="flex items-center justify-between gap-2 pb-1 shrink-0">
+          <span className="text-[10px] font-medium text-zinc-400 truncate">
+            Letra sincronizada
           </span>
-          <div className="group relative flex-1 h-4 flex items-center cursor-pointer">
-            <div className="w-full h-1 group-hover:h-1.5 rounded-full bg-white/20 overflow-hidden transition-[height] duration-150">
-              <div
-                className="h-full rounded-full transition-[width] duration-150 ease-linear"
-                style={{
-                  width: `${progressPct}%`,
-                  backgroundColor: '#ffffff',
-                }}
-              />
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, durationSec)}
-              step={0.5}
-              disabled={!hasKnownDuration}
-              value={Math.min(positionSec, durationSec || 1)}
-              onChange={(e) => onSeek(Number(e.target.value))}
-              aria-label="Progreso de reproducción"
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default"
-            />
-          </div>
-          <span className="text-[10px] font-mono-tabular text-zinc-300 w-8 shrink-0">
-            -{fmtTime(remainingSec)}
-          </span>
-        </div>
-
-        {/* Bottom Controls: Lyrics + Spotify Search bottom-left + Centered Playback + Right Mute/Vol */}
-        <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleLyricsPanel}
-              title="Lyrics"
-              aria-label="Lyrics"
-              className={`p-1.5 rounded-lg transition-all active:scale-[0.9] cursor-pointer shrink-0 ${
-                lyricsOn
-                  ? 'bg-white/14 text-white'
-                  : 'text-zinc-400 hover:text-white hover:bg-white/8'
-              }`}
-              style={lyricsOn ? { color: accentPrimary } : undefined}
-            >
-              <FileText className="w-3.5 h-3.5" />
-            </button>
-
-            {spotifyConnected ? (
+          {onChangeLyricsOffset && (
+            <div className="inline-flex items-center gap-1 bg-white/6 border border-white/10 rounded-md px-1 py-0.5 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setBrowseSpotify(true);
-                  window.setTimeout(() => searchInputRef.current?.focus(), 60);
-                }}
-                title="Buscar música en Spotify"
-                aria-label="Buscar en Spotify"
-                className="p-1.5 rounded-lg text-[#1db954] hover:bg-[#1db954]/15 transition-all active:scale-[0.9] cursor-pointer shrink-0"
+                onClick={() => adjustOffset(-0.5)}
+                title="Retrasar letra 0.5 s"
+                aria-label="Retrasar letra 0.5 segundos"
+                className="p-0.5 rounded text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer"
               >
-                <Search className="w-3.5 h-3.5" />
+                <Minus className="w-2.5 h-2.5" strokeWidth={2} />
               </button>
-            ) : (
-              lyricsOn &&
-              onConnectSpotify && (
-                <button
-                  type="button"
-                  disabled={spotifyBusy}
-                  onClick={onConnectSpotify}
-                  title="Conectar Spotify"
-                  aria-label="Conectar Spotify"
-                  className="px-1.5 py-1 rounded-lg text-[9px] font-bold bg-[#1db954]/20 text-[#1db954] hover:bg-[#1db954]/30 cursor-pointer shrink-0"
+              <button
+                type="button"
+                onClick={() => onChangeLyricsOffset(0)}
+                title="Restablecer ajuste de letra a 0.0s"
+                className="px-1 text-[9.5px] font-mono-tabular text-zinc-200 hover:text-white cursor-pointer whitespace-nowrap"
+              >
+                {formattedOffset}
+              </button>
+              <button
+                type="button"
+                onClick={() => adjustOffset(0.5)}
+                title="Adelantar letra 0.5 s"
+                aria-label="Adelantar letra 0.5 segundos"
+                className="p-0.5 rounded text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <Plus className="w-2.5 h-2.5" strokeWidth={2} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div
+          ref={lyricsScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto py-4 pr-1 space-y-1.5 nusa-lyrics-mask"
+        >
+          {lyricsData.loading ? (
+            <div className="h-full flex items-center gap-2 text-[12px] text-zinc-400">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>Buscando letra...</span>
+            </div>
+          ) : lyricsData.lrcLines.length > 0 ? (
+            lyricsData.lrcLines.map((line, i) => {
+              const isActive = i === lyricsData.activeIndex;
+              const isNext = i === lyricsData.activeIndex + 1;
+              return (
+                <p
+                  key={`${track?.title || 'track'}-${line.time}-${i}`}
+                  ref={isActive ? activeLineRef : undefined}
+                  onClick={() => {
+                    if (hasKnownDuration) onSeek(line.time);
+                  }}
+                  className={`text-[13.5px] font-display font-bold leading-snug origin-left transition-[transform,color,opacity] duration-200 ${
+                    hasKnownDuration ? 'cursor-pointer' : 'cursor-default'
+                  } ${
+                    isActive
+                      ? 'text-white scale-100 drop-shadow-[0_0_10px_rgba(255,255,255,0.28)]'
+                      : isNext
+                      ? 'text-white/58 hover:text-white/85 scale-[0.95]'
+                      : 'text-white/25 hover:text-white/75 scale-[0.93]'
+                  }`}
                 >
-                  SP
-                </button>
-              )
-            )}
-          </div>
-
-          <div className="flex items-center justify-center gap-1.5">
-            <button
-              type="button"
-              onClick={onToggleShuffle}
-              aria-label="Aleatorio"
-              className={`p-1 rounded-full transition-all active:scale-[0.9] cursor-pointer ${
-                shuffle ? 'text-white' : 'text-zinc-500 hover:text-white'
-              }`}
-              style={shuffle ? { color: accentPrimary } : undefined}
-            >
-              <Shuffle className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onPrev}
-              aria-label="Anterior"
-              className="p-1 rounded-full text-zinc-200 hover:bg-white/10 transition-all active:scale-[0.9] cursor-pointer"
-            >
-              <SkipBack className="w-3.5 h-3.5 fill-current" />
-            </button>
-
-            <motion.button
-              type="button"
-              onClick={onTogglePlay}
-              whileHover={{ scale: 1.06 }}
-              whileTap={{ scale: 0.92 }}
-              aria-label={playing ? 'Pausar' : 'Reproducir'}
-              className="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center cursor-pointer relative overflow-hidden shadow-sm"
-            >
-              {playing ? (
-                <Pause className="w-3.5 h-3.5 fill-current" />
-              ) : (
-                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-              )}
-            </motion.button>
-
-            <button
-              type="button"
-              onClick={onNext}
-              aria-label="Siguiente"
-              className="p-1 rounded-full text-zinc-200 hover:bg-white/10 transition-all active:scale-[0.9] cursor-pointer"
-            >
-              <SkipForward className="w-3.5 h-3.5 fill-current" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleRepeat}
-              aria-label="Repetir"
-              className={`p-1 rounded-full transition-all active:scale-[0.9] cursor-pointer ${
-                repeat ? 'text-white' : 'text-zinc-500 hover:text-white'
-              }`}
-              style={repeat ? { color: accentPrimary } : undefined}
-            >
-              <Repeat className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Compact Volume Button (or compact slider when lyrics off) */}
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleMute}
-              title={`Volumen: ${muted ? 'Silenciado' : `${volume}%`}`}
-              aria-label="Volumen"
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/8 cursor-pointer"
-            >
-              <VolIcon className="w-3.5 h-3.5" />
-            </button>
-            {!lyricsOn && (
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={muted ? 0 : volume}
-                onChange={(e) => onVolumeChange(Number(e.target.value))}
-                aria-label="Volumen maestro"
-                className="w-12 h-1 accent-white cursor-pointer"
-              />
-            )}
-          </div>
+                  {line.text || '♪'}
+                </p>
+              );
+            })
+          ) : lyricsData.plainLyrics ? (
+            <p className="text-[12px] font-medium text-zinc-200 whitespace-pre-line leading-relaxed">
+              {lyricsData.plainLyrics}
+            </p>
+          ) : (
+            <div className="h-full flex items-center text-[12px] text-zinc-500">
+              {hasTrack ? lyricsData.status || 'Letra no disponible' : 'Not Playing'}
+            </div>
+          )}
         </div>
       </div>
-
-      {/* RIGHT HALF: Clean Synced LRCLIB Lyrics */}
-      {lyricsOn && (
-        <div className="min-w-0 min-h-0 rounded-xl bg-[#0c0d14]/95 border border-white/14 px-2.5 py-2 flex flex-col">
-          <div
-            ref={lyricsScrollRef}
-            className="relative flex-1 min-h-0 overflow-y-auto pr-1 space-y-1.5"
-          >
-            {lyricsData.loading ? (
-              <div className="h-full flex items-center justify-center gap-1.5 text-[11px] text-zinc-300">
-                <Loader2 className="w-3 h-3 animate-spin text-zinc-300" />
-                <span>Buscando letra</span>
-              </div>
-            ) : lyricsData.lrcLines.length > 0 ? (
-              lyricsData.lrcLines.map((line, i) => {
-                const isActive = i === lyricsData.activeIndex;
-                return (
-                  <p
-                    key={`${track?.title || 'track'}-${line.time}-${i}`}
-                    ref={isActive ? activeLineRef : undefined}
-                    onClick={() => {
-                      if (hasKnownDuration) onSeek(line.time);
-                    }}
-                    className={`text-[11px] leading-snug transition-colors duration-200 ${
-                      hasKnownDuration ? 'cursor-pointer' : 'cursor-default'
-                    } ${
-                      isActive
-                        ? 'text-white font-semibold'
-                        : i < lyricsData.activeIndex
-                        ? 'text-zinc-500 hover:text-zinc-300'
-                        : 'text-zinc-300 hover:text-white'
-                    }`}
-                  >
-                    {line.text || '♪'}
-                  </p>
-                );
-              })
-            ) : lyricsData.plainLyrics ? (
-              <p className="text-[11px] text-zinc-200 whitespace-pre-line leading-relaxed">
-                {lyricsData.plainLyrics}
-              </p>
-            ) : (
-              <div className="h-full flex items-center justify-center text-center px-2">
-                <p className="text-[11px] text-zinc-400">
-                  {lyricsData.status || 'Sin letra disponible'}
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
-};
+});

@@ -64,6 +64,8 @@ function ensureDependencies() {
 
   // Ensure Electron binary was downloaded even if npm allowScripts skipped postinstall
   if (process.platform === 'win32') {
+    delete process.env.ELECTRON_SKIP_BINARY_DOWNLOAD;
+    delete process.env.ELECTRON_OVERRIDE_DIST_PATH;
     const electronExe = path.join(
       ROOT_DIR,
       'node_modules',
@@ -81,8 +83,22 @@ function ensureDependencies() {
       runStep(
         process.execPath,
         [electronInstall],
-        'Descargando binario de Electron para Windows'
+        'Descargando binario de Electron para Windows',
+        true
       );
+      if (!fs.existsSync(electronExe)) {
+        runStep(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $pkg=Get-Content 'node_modules\\electron\\package.json' -Raw | ConvertFrom-Json; $v=$pkg.version; $arch=if([Environment]::Is64BitOperatingSystem){'win32-x64'}else{'win32-ia32'}; $url=\"https://github.com/electron/electron/releases/download/v$v/electron-v$v-$arch.zip\"; $zip=Join-Path $env:TEMP \"electron-v$v-$arch.zip\"; Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing; $dest='node_modules\\electron\\dist'; New-Item -ItemType Directory -Force -Path $dest | Out-Null; Expand-Archive -Path $zip -DestinationPath $dest -Force; Set-Content -Path 'node_modules\\electron\\path.txt' -Value 'electron.exe' -NoNewline -Encoding ASCII; Remove-Item $zip -Force -ErrorAction SilentlyContinue",
+          ],
+          'Descarga directa de Electron via PowerShell'
+        );
+      }
     }
   }
 }
@@ -93,7 +109,7 @@ async function main() {
   const version = String(pkg.version || '1.5.2');
 
   const releaseDir = path.join(ROOT_DIR, 'release');
-  const installerName = 'AENZORIASetup.exe';
+  const installerName = `AENZORIA-Setup-${version}.exe`;
   const installerPath = path.join(releaseDir, installerName);
   const zipName = `AENZORIA-${version}-win.zip`;
   const zipPath = path.join(releaseDir, zipName);
@@ -134,7 +150,24 @@ async function main() {
     'cli.js'
   );
 
-  // 1. Build frontend & package Windows NSIS installer (release/AENZORIASetup.exe)
+  // Close running AENZORIA instances before packaging on Windows
+  if (process.platform === 'win32') {
+    process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
+    runStep(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-Command',
+        "Get-Process AENZORIA,electron -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'AENZORIA' -or $_.Path -like '*AENZORIA*' } | Stop-Process -Force -ErrorAction SilentlyContinue",
+      ],
+      'Cerrando instancias previas de AENZORIA',
+      true
+    );
+  }
+
+  // 1. Build frontend & package Windows NSIS installer (release/AENZORIA-Setup-<version>.exe)
   console.log(`\n▶ Entrypoint Electron: ${pkg.main}`);
   runStep(
     process.execPath,
@@ -143,7 +176,7 @@ async function main() {
   );
   runStep(
     process.execPath,
-    [builderCli, '--win', 'nsis', '--x64'],
+    [builderCli, '--win', 'nsis', '--x64', '--publish', 'never'],
     `Generando instalador de Windows (${installerName})`
   );
 

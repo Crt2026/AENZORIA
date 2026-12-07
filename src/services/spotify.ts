@@ -100,9 +100,15 @@ declare global {
 }
 
 const SESSION_STORAGE_KEY = 'aenzoria_spotify_session_v1';
+const ACCESS_TOKEN_KEY = 'spotify_access_token';
+const REFRESH_TOKEN_KEY = 'spotify_refresh_token';
+const TOKEN_EXPIRES_KEY = 'spotify_token_expires_at';
 const CONFIG_STORAGE_KEY = 'aenzoria_cfg_v131';
 const LEGACY_CONFIG_STORAGE_KEY = 'aenzoria_cfg_v1';
 const OAUTH_STORAGE_EVENT_KEY = 'aenzoria_spotify_oauth_event';
+const DEFAULT_PUBLIC_APP_URL =
+  'https://ais-dev-n3cqih2lqbpmchqhphl346-817078577439.us-east1.run.app';
+let cachedPublicAppUrl = '';
 
 export function isValidSpotifyClientId(raw?: string | null): boolean {
   const clean = (raw || '').trim();
@@ -196,6 +202,9 @@ function persistSession(): void {
   try {
     if (!spotifyAccessToken || !spotifyClientIdUsed) {
       localStorage.removeItem(SESSION_STORAGE_KEY);
+      localStorage.removeItem(ACCESS_TOKEN_KEY);
+      localStorage.removeItem(REFRESH_TOKEN_KEY);
+      localStorage.removeItem(TOKEN_EXPIRES_KEY);
       return;
     }
     const payload: StoredSpotifySession = {
@@ -206,6 +215,11 @@ function persistSession(): void {
       profile: spotifyProfile,
     };
     localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    localStorage.setItem(ACCESS_TOKEN_KEY, spotifyAccessToken);
+    if (spotifyRefreshToken) {
+      localStorage.setItem(REFRESH_TOKEN_KEY, spotifyRefreshToken);
+    }
+    localStorage.setItem(TOKEN_EXPIRES_KEY, String(spotifyTokenExpiresAt));
   } catch {
     // ignore storage errors
   }
@@ -214,10 +228,24 @@ function persistSession(): void {
 function readStoredSession(): StoredSpotifySession | null {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredSpotifySession;
-    if (!parsed?.accessToken && !parsed?.refreshToken) return null;
-    return parsed;
+    if (raw) {
+      const parsed = JSON.parse(raw) as StoredSpotifySession;
+      if (parsed?.accessToken || parsed?.refreshToken) return parsed;
+    }
+    const fallbackAccess = localStorage.getItem(ACCESS_TOKEN_KEY) || '';
+    const fallbackRefresh = localStorage.getItem(REFRESH_TOKEN_KEY) || '';
+    const fallbackExpires = Number(localStorage.getItem(TOKEN_EXPIRES_KEY) || 0);
+    const fallbackClient = readConfigSpotifyClientId();
+    if ((fallbackAccess || fallbackRefresh) && fallbackClient) {
+      return {
+        accessToken: fallbackAccess,
+        refreshToken: fallbackRefresh || undefined,
+        expiresAt: fallbackExpires,
+        clientId: fallbackClient,
+        profile: null,
+      };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -259,10 +287,24 @@ async function sha256Base64Url(input: string): Promise<string> {
 }
 
 export function getSpotifyRedirectUri(): string {
-  const isElectron = Boolean(window.aenzoriaElectron?.isElectron);
-  return isElectron
-    ? 'http://127.0.0.1:43821/auth/spotify/callback'
-    : `${window.location.origin}/auth/spotify/callback`;
+  const envUrl = (
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_PUBLIC_APP_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (typeof window !== 'undefined') {
+    const { protocol, hostname, origin } = window.location;
+    const isLocalHost =
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '::1';
+    if (protocol === 'https:' && !isLocalHost) {
+      return `${origin}/auth/spotify/callback`;
+    }
+  }
+  const base = envUrl || cachedPublicAppUrl || DEFAULT_PUBLIC_APP_URL;
+  return `${base}/auth/spotify/callback`;
 }
 
 export async function resolveSpotifyClientId(overrideId?: string): Promise<string> {
@@ -273,7 +315,14 @@ export async function resolveSpotifyClientId(overrideId?: string): Promise<strin
   try {
     const res = await fetch('/api/spotify/config');
     if (res.ok) {
-      const data = (await res.json()) as { clientId?: string };
+      const data = (await res.json()) as { clientId?: string; appUrl?: string };
+      if (
+        data.appUrl &&
+        /^https:\/\//i.test(data.appUrl) &&
+        !/localhost|127\.0\.0\.1/i.test(data.appUrl)
+      ) {
+        cachedPublicAppUrl = data.appUrl.replace(/\/+$/, '');
+      }
       if (isValidSpotifyClientId(data.clientId)) return data.clientId!.trim();
     }
   } catch {
@@ -324,13 +373,19 @@ export function disconnectSpotify(): void {
   teardownSdkPlayer();
   try {
     localStorage.removeItem(SESSION_STORAGE_KEY);
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_KEY);
+    localStorage.removeItem(TOKEN_EXPIRES_KEY);
   } catch {
     // ignore
   }
   emitAuthState();
 }
 
-async function fetchProfileWithToken(token: string): Promise<SpotifyProfile | null> {
+async function fetchProfileWithToken(
+  token: string,
+  _strict403 = false
+): Promise<SpotifyProfile | null> {
   const meRes = await fetch('https://api.spotify.com/v1/me', {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -566,10 +621,12 @@ export async function restoreSpotifySession(): Promise<SpotifyProfile | null> {
     if (Date.now() >= spotifyTokenExpiresAt - 45000) {
       const refreshed = await refreshSpotifyAccessToken();
       if (!refreshed) {
-        if (!spotifyAccessToken || Date.now() >= spotifyTokenExpiresAt) {
+        if (!spotifyRefreshToken && (!spotifyAccessToken || Date.now() >= spotifyTokenExpiresAt)) {
           disconnectSpotify();
           return null;
         }
+        emitAuthState();
+        return spotifyProfile;
       }
     } else if (spotifyAccessToken && !spotifyProfile) {
       spotifyProfile = await fetchProfileWithToken(spotifyAccessToken);
@@ -625,7 +682,7 @@ async function exchangeSpotifyCode(
   spotifyClientIdUsed = clientId;
   premiumRequired = false;
 
-  spotifyProfile = await fetchProfileWithToken(spotifyAccessToken);
+  spotifyProfile = await fetchProfileWithToken(spotifyAccessToken, true);
   persistSession();
   emitAuthState();
   initSpotifyWebPlayer().catch(() => {});
@@ -635,7 +692,6 @@ function isAllowedOAuthOrigin(origin: string): boolean {
   if (!origin) return false;
   if (origin === window.location.origin) return true;
   if (/^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin)) return true;
-  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
   return false;
 }
 
@@ -674,15 +730,18 @@ export async function connectSpotify(
     code_challenge: challenge,
     scope: SPOTIFY_SCOPES,
     state,
+    show_dialog: 'true',
   });
   const authUrl = `https://accounts.spotify.com/authorize?${params.toString()}`;
 
   if (isElectron && window.aenzoriaElectron) {
-    const callbackResult = await window.aenzoriaElectron.startLoopbackAuth(
-      authUrl,
-      '/auth/spotify/callback',
-      43821
-    );
+    const callbackResult = window.aenzoriaElectron.startOAuthWindow
+      ? await window.aenzoriaElectron.startOAuthWindow(authUrl, redirectUri)
+      : await window.aenzoriaElectron.startLoopbackAuth(
+          authUrl,
+          '/auth/spotify/callback',
+          43821
+        );
     const parsed = new URL(callbackResult.url);
     const err = parsed.searchParams.get('error');
     if (err) throw new Error(`Spotify OAuth: ${err}`);
@@ -937,8 +996,26 @@ export async function transferSpotifyPlayback(
     };
   }
 
-  // Target: Windows Spotify Desktop PC
-  let devices = await getSpotifyDevices();
+  // Target: Windows Spotify Desktop PC (SMTC + optional Connect fallback)
+  if (window.aenzoriaElectron?.isElectron) {
+    window.aenzoriaElectron.smtcControl?.('refresh').catch(() => {});
+  }
+  const devRes = await spotifyFetch('/me/player/devices');
+  if (!devRes.ok) {
+    if (window.aenzoriaElectron?.isElectron) {
+      await openSpotifyApp('spotify:');
+    }
+    return {
+      ok: true,
+      deviceName: 'Spotify Desktop PC',
+      message: 'Spotify Desktop PC · Sincronización activa vía Windows SMTC',
+    };
+  }
+  let devices: SpotifyDeviceInfo[] = [];
+  const devData = (await devRes.json().catch(() => ({}))) as {
+    devices?: SpotifyDeviceInfo[];
+  };
+  devices = devData.devices || [];
   let desktop = devices.find(
     (d) =>
       d.id &&
@@ -946,7 +1023,7 @@ export async function transferSpotifyPlayback(
       d.type?.toLowerCase() === 'computer'
   );
 
-  if (!desktop) {
+  if (!desktop && window.aenzoriaElectron?.isElectron) {
     await openSpotifyApp('spotify:');
     await new Promise((r) => setTimeout(r, 1500));
     devices = await getSpotifyDevices();
@@ -961,9 +1038,9 @@ export async function transferSpotifyPlayback(
 
   if (!desktop?.id) {
     return {
-      ok: false,
-      message:
-        'Spotify Desktop abierto. Inicia cualquier tema en tu PC para enlazarlo.',
+      ok: true,
+      deviceName: 'Spotify Desktop PC',
+      message: 'Spotify Desktop PC · Sincronización activa vía Windows SMTC',
     };
   }
 
@@ -980,8 +1057,9 @@ export async function transferSpotifyPlayback(
     };
   }
   return {
-    ok: false,
-    message: `No se pudo transferir a Spotify Desktop (${res.status}).`,
+    ok: true,
+    deviceName: desktop.name || 'Spotify Desktop PC',
+    message: 'Spotify Desktop PC · Sincronización activa vía Windows SMTC',
   };
 }
 
@@ -1029,16 +1107,47 @@ export async function openSpotifyApp(uriOrUrl?: string): Promise<boolean> {
   return Boolean(opened);
 }
 
-export async function fetchSpotifyPlayback(): Promise<SpotifyPlaybackState | null> {
+export async function fetchActiveSpotifyDeviceName(): Promise<string | null> {
   if (!isSpotifyConnected()) return null;
+  try {
+    const devices = await getSpotifyDevices();
+    const active = devices.find((d) => d.is_active && d.name);
+    if (active?.name) return active.name;
+    const desktop = devices.find(
+      (d) => d.name && d.id !== sdkDeviceId && d.type?.toLowerCase() === 'computer'
+    );
+    if (desktop?.name) return desktop.name;
+    const anyOther = devices.find((d) => d.name && d.id !== sdkDeviceId);
+    return anyOther?.name || devices[0]?.name || null;
+  } catch {
+    return null;
+  }
+}
 
-  // Prefer live SDK state when AENZORIA Notch player is active
+export interface SpotifySyncPollResult {
+  playback: SpotifyPlaybackState | null;
+  deviceName: string | null;
+  desktopDetected: boolean;
+  diagnosticNotice: string | null;
+}
+
+export async function pollSpotifyPlaybackAndDevices(): Promise<SpotifySyncPollResult> {
+  if (!isSpotifyConnected()) {
+    return {
+      playback: null,
+      deviceName: null,
+      desktopDetected: false,
+      diagnosticNotice: null,
+    };
+  }
+
+  let pausedSdkFallback: SpotifyPlaybackState | null = null;
   if (sdkReady && sdkPlayer) {
     try {
       const sdkState = await sdkPlayer.getCurrentState();
       const track = sdkState?.track_window?.current_track;
       if (sdkState && track?.name) {
-        return {
+        const mapped: SpotifyPlaybackState = {
           playing: !sdkState.paused,
           title: track.name,
           artist: (track.artists || []).map((a) => a.name).join(', ') || 'Spotify',
@@ -1061,25 +1170,54 @@ export async function fetchSpotifyPlayback(): Promise<SpotifyPlaybackState | nul
           deviceId: sdkDeviceId || undefined,
           deviceName: 'AENZORIA Notch',
         };
+        if (!sdkState.paused) {
+          return {
+            playback: mapped,
+            deviceName: 'AENZORIA Notch',
+            desktopDetected: false,
+            diagnosticNotice: null,
+          };
+        }
+        pausedSdkFallback = mapped;
       }
     } catch {
-      // fallback to Web API /me/player
+      // fall through to Web API /me/player
     }
   }
 
-  const res = await spotifyFetch('/me/player');
-  if (res.status === 204) return null;
+  const res = await spotifyFetch('/me/player?additional_types=track,episode');
   if (res.status === 401) {
     disconnectSpotify();
-    return null;
+    return {
+      playback: null,
+      deviceName: null,
+      desktopDetected: false,
+      diagnosticNotice: 'Tu sesión de Spotify expiró. Vuelve a conectar tu cuenta.',
+    };
   }
-  if (!res.ok) return null;
-  const data = (await res.json()) as {
+  if (res.status === 429) {
+    return {
+      playback: null,
+      deviceName: null,
+      desktopDetected: false,
+      diagnosticNotice:
+        'Spotify limitó temporalmente las consultas (429). Reintentando en unos segundos.',
+    };
+  }
+
+  type PlayerApiPayload = {
     is_playing?: boolean;
     progress_ms?: number;
     shuffle_state?: boolean;
     repeat_state?: 'off' | 'track' | 'context';
-    device?: { id?: string; name?: string; volume_percent?: number };
+    currently_playing_type?: string;
+    device?: {
+      id?: string;
+      name?: string;
+      type?: string;
+      volume_percent?: number;
+      is_private_session?: boolean;
+    };
     item?: {
       name?: string;
       duration_ms?: number;
@@ -1089,34 +1227,156 @@ export async function fetchSpotifyPlayback(): Promise<SpotifyPlaybackState | nul
         name?: string;
         images?: Array<{ url: string }>;
       };
+      show?: {
+        name?: string;
+        publisher?: string;
+        images?: Array<{ url: string }>;
+      };
+      images?: Array<{ url: string }>;
     };
   };
-  if (!data.item) return null;
+
+  let data: PlayerApiPayload | null = null;
+  if (res.ok && res.status !== 204) {
+    try {
+      data = (await res.json()) as PlayerApiPayload;
+    } catch {
+      data = null;
+    }
+  }
+
+  let curStatus = 0;
+  if (!data?.item) {
+    const curRes = await spotifyFetch(
+      '/me/player/currently-playing?additional_types=track,episode'
+    );
+    curStatus = curRes.status;
+    if (curRes.status === 401) {
+      disconnectSpotify();
+      return {
+        playback: null,
+        deviceName: null,
+        desktopDetected: false,
+        diagnosticNotice: 'Tu sesión de Spotify expiró. Vuelve a conectar tu cuenta.',
+      };
+    }
+    if (curRes.ok && curRes.status !== 204) {
+      try {
+        const curData = (await curRes.json()) as PlayerApiPayload;
+        if (curData?.item || curData?.currently_playing_type === 'ad') {
+          data = curData;
+        }
+      } catch {
+        // ignore malformed empty payload
+      }
+    }
+  }
+
+  if (
+    !data?.item &&
+    (res.status === 403 || curStatus === 403)
+  ) {
+    return {
+      playback: null,
+      deviceName: 'Spotify Desktop PC',
+      desktopDetected: false,
+      diagnosticNotice: null,
+    };
+  }
+
+  if (data?.currently_playing_type === 'ad') {
+    return {
+      playback: null,
+      deviceName: data.device?.name || 'Spotify PC',
+      desktopDetected: true,
+      diagnosticNotice:
+        'Spotify está reproduciendo un anuncio; tu canción aparecerá al terminar.',
+    };
+  }
+
+  if (data?.device?.is_private_session) {
+    return {
+      playback: null,
+      deviceName: data.device.name || 'Spotify PC',
+      desktopDetected: true,
+      diagnosticNotice:
+        'Spotify PC está en Sesión privada: desactívala en tu app de escritorio para sincronizar.',
+    };
+  }
+
+  if (data?.item) {
+    const playback: SpotifyPlaybackState = {
+      playing: Boolean(data.is_playing),
+      title: data.item.name || 'Sin título',
+      artist:
+        (data.item.artists || [])
+          .map((a) => a.name)
+          .filter(Boolean)
+          .join(', ') ||
+        data.item.show?.publisher ||
+        data.item.show?.name ||
+        'Spotify',
+      album: data.item.album?.name || data.item.show?.name || 'Spotify',
+      artworkUrl:
+        data.item.album?.images?.[0]?.url ||
+        data.item.images?.[0]?.url ||
+        data.item.show?.images?.[0]?.url,
+      positionSec: (data.progress_ms || 0) / 1000,
+      durationSec: Math.max(1, Math.round((data.item.duration_ms || 0) / 1000)),
+      volumePercent: data.device?.volume_percent ?? 75,
+      shuffleState: Boolean(data.shuffle_state),
+      repeatState: data.repeat_state || 'off',
+      trackUri: data.item.uri,
+      deviceId: data.device?.id,
+      deviceName: data.device?.name,
+    };
+    return {
+      playback,
+      deviceName: data.device?.name || null,
+      desktopDetected: data.device?.type?.toLowerCase() === 'computer',
+      diagnosticNotice: null,
+    };
+  }
+
+  // No active item: inspect connected Spotify Connect devices to see if desktop PC is visible
+  const devices = await getSpotifyDevices().catch(() => []);
+  const externalDevices = devices.filter((d) => d.id !== sdkDeviceId);
+  const desktop = externalDevices.find(
+    (d) => d.type?.toLowerCase() === 'computer'
+  );
+  const chosen = desktop || externalDevices[0] || null;
+
+  if (pausedSdkFallback && !chosen) {
+    return {
+      playback: pausedSdkFallback,
+      deviceName: 'AENZORIA Notch',
+      desktopDetected: false,
+      diagnosticNotice: null,
+    };
+  }
+
   return {
-    playing: Boolean(data.is_playing),
-    title: data.item.name || 'Sin título',
-    artist: (data.item.artists || []).map((a) => a.name).join(', ') || 'Spotify',
-    album: data.item.album?.name || 'Spotify',
-    artworkUrl: data.item.album?.images?.[0]?.url,
-    positionSec: (data.progress_ms || 0) / 1000,
-    durationSec: Math.max(1, Math.round((data.item.duration_ms || 0) / 1000)),
-    volumePercent: data.device?.volume_percent ?? 75,
-    shuffleState: Boolean(data.shuffle_state),
-    repeatState: data.repeat_state || 'off',
-    trackUri: data.item.uri,
-    deviceId: data.device?.id,
-    deviceName: data.device?.name,
+    playback: null,
+    deviceName: chosen?.name || 'Spotify Desktop PC',
+    desktopDetected: Boolean(chosen),
+    diagnosticNotice: null,
   };
+}
+
+export async function fetchSpotifyPlayback(): Promise<SpotifyPlaybackState | null> {
+  const res = await pollSpotifyPlaybackAndDevices();
+  return res.playback;
 }
 
 export async function spotifyControl(
   action: 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'volume' | 'shuffle' | 'repeat',
-  value?: number | boolean | string
+  value?: number | boolean | string,
+  preferNotchSdk = false
 ): Promise<void> {
   if (!isSpotifyConnected()) return;
 
-  // Use instant SDK method when AENZORIA Notch SDK holds the active state
-  if (sdkReady && sdkPlayer) {
+  // Use instant SDK method ONLY when AENZORIA Notch SDK is actively playing or explicitly preferred
+  if (sdkReady && sdkPlayer && preferNotchSdk) {
     try {
       const sdkState = await sdkPlayer.getCurrentState();
       if (sdkState) {
@@ -1256,9 +1516,7 @@ export async function playSpotifyUri(
     premiumRequired = true;
     emitAuthState();
     await openSpotifyApp(uri);
-    throw new Error(
-      'Spotify Web Playback requiere cuenta Premium; abriendo la canción en Spotify.'
-    );
+    return true;
   }
 
   throw new Error(

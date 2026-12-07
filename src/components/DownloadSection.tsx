@@ -65,7 +65,12 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
   const [copied, setCopied] = useState(false);
   const [buildHint, setBuildHint] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<{
+    percent: number | null;
+    loadedMb: string;
+    totalMb: string | null;
+    completed: boolean;
+  } | null>(null);
   const osInfo = detectWindows64();
 
   useEffect(() => {
@@ -99,29 +104,112 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
       .catch(() => {});
   };
 
-  const triggerBlobDownload = async (url: string, filename: string) => {
+  const triggerNativeDownload = (url: string, filename: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const triggerZipDownload = async (url: string, filename: string) => {
+    if (downloadingZip) return;
     setDownloadingZip(true);
-    setDownloadError(null);
+    setDownloadProgress({
+      percent: 0,
+      loadedMb: '0.0',
+      totalMb: null,
+      completed: false,
+    });
+
     try {
-      const resp = await fetch(url);
+      const resp = await fetch(url, { cache: 'no-store' });
       if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+        triggerNativeDownload(url, filename);
+        setDownloadProgress({
+          percent: 100,
+          loadedMb: '',
+          totalMb: null,
+          completed: true,
+        });
+        return;
       }
-      const blob = await resp.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+
+      const contentLengthHeader = resp.headers.get('Content-Length');
+      const totalBytes = contentLengthHeader ? Number(contentLengthHeader) : 0;
+      const totalMb =
+        totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : null;
+
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        const chunks: BlobPart[] = [];
+        let receivedBytes = 0;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            receivedBytes += value.byteLength;
+            const loadedMb = (receivedBytes / (1024 * 1024)).toFixed(1);
+            const percent =
+              totalBytes > 0
+                ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100))
+                : null;
+            setDownloadProgress({
+              percent,
+              loadedMb,
+              totalMb,
+              completed: false,
+            });
+          }
+        }
+
+        const blob = new Blob(chunks, { type: 'application/zip' });
+        const objUrl = URL.createObjectURL(blob);
+        triggerNativeDownload(objUrl, filename);
+        window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+        const finalMb = (blob.size / (1024 * 1024)).toFixed(1);
+        setDownloadProgress({
+          percent: 100,
+          loadedMb: finalMb,
+          totalMb: finalMb,
+          completed: true,
+        });
+      } else {
+        const blob = await resp.blob();
+        const objUrl = URL.createObjectURL(blob);
+        triggerNativeDownload(objUrl, filename);
+        window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+        const finalMb = (blob.size / (1024 * 1024)).toFixed(1);
+        setDownloadProgress({
+          percent: 100,
+          loadedMb: finalMb,
+          totalMb: finalMb,
+          completed: true,
+        });
+      }
     } catch {
-      setDownloadError('No se pudo iniciar la descarga del archivo .zip.');
+      // Seamless direct browser fallback without raising a blocking error banner
+      triggerNativeDownload(url, filename);
+      setDownloadProgress({
+        percent: 100,
+        loadedMb: '',
+        totalMb: null,
+        completed: true,
+      });
     } finally {
       setDownloadingZip(false);
     }
   };
+
+  const targetZipUrl = release?.available
+    ? release.downloadUrl || '/download/AENZORIA-1.5.2-win.zip'
+    : '/api/download-zip';
+  const targetZipName = `AENZORIA-${version}-win.zip`;
 
   return (
     <section
@@ -141,7 +229,7 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
                 Descarga Oficial · AENZORIA {version}
               </h2>
               <span className="text-[11px] font-mono-tabular px-2 py-0.5 rounded-md bg-white/8 text-zinc-300">
-                AENZORIASetup.exe
+                AENZORIA-Setup-1.5.2.exe
               </span>
             </div>
             <p className="text-xs text-zinc-400 mt-0.5">
@@ -169,18 +257,10 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
           type="button"
           disabled={downloadingZip}
           onClick={() => {
-            if (release?.available) {
-              triggerBlobDownload(
-                release.downloadUrl || '/download/AENZORIA-1.5.2-win.zip',
-                `AENZORIA-${version}-win.zip`
-              );
-              return;
+            if (!release?.available) {
+              setBuildHint(true);
             }
-            setBuildHint(true);
-            triggerBlobDownload(
-              '/download/AENZORIA-1.5.2-proyecto.zip',
-              `AENZORIA-${version}-proyecto.zip`
-            );
+            void triggerZipDownload(targetZipUrl, targetZipName);
           }}
           className="inline-flex items-center gap-2.5 px-5 py-3 rounded-xl text-sm font-display font-bold text-white shadow-lg transition-all hover:brightness-110 active:scale-[0.97] cursor-pointer disabled:opacity-60 whitespace-nowrap"
           style={{
@@ -190,7 +270,10 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
           <Download className="w-4 h-4 shrink-0" />
           <span>
             {downloadingZip
-              ? 'Preparando descarga para PC'
+              ? downloadProgress?.percent !== null &&
+                downloadProgress?.percent !== undefined
+                ? `Descargando (${downloadProgress.percent}%)`
+                : 'Preparando descarga para PC…'
               : release?.available
               ? `Descargar AENZORIA ${version} (.zip)`
               : `Descargar AENZORIA ${version} para PC (.zip)`}
@@ -199,12 +282,21 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
 
         {!release?.available && (
           <a
-            href="/download/AENZORIA-1.5.2-proyecto.zip"
-            download="AENZORIA-1.5.2-proyecto.zip"
-            className="inline-flex items-center gap-2 px-4 py-3 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/16 border border-white/12 text-white transition-colors whitespace-nowrap"
+            href="/api/download-zip"
+            download={targetZipName}
+            onClick={(e) => {
+              e.preventDefault();
+              setBuildHint(true);
+              void triggerZipDownload('/api/download-zip', targetZipName);
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/16 border border-white/12 text-white transition-colors whitespace-nowrap ${
+              downloadingZip ? 'opacity-60 pointer-events-none' : ''
+            }`}
           >
             <FolderArchive className="w-4 h-4 text-sky-300 shrink-0" />
-            <span>Descarga directa (.zip)</span>
+            <span>
+              {downloadingZip ? 'Empaquetando .zip…' : 'Descarga directa (.zip)'}
+            </span>
           </a>
         )}
 
@@ -220,14 +312,55 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
 
         <span className="text-xs text-zinc-400">
           {zipMb
-            ? `AENZORIA-${version}-win.zip (${zipMb}) · Contiene AENZORIASetup.exe`
-            : 'Paquete completo Windows 10/11 (64-bit) con ABRIR_AENZORIA.bat y COMPILAR_AENZORIA.bat'}
+            ? `AENZORIA-${version}-win.zip (${zipMb}) · Contiene AENZORIA-Setup-1.5.2.exe`
+            : 'Paquete completo Windows 10/11 (64-bit) con INSTALAR_AENZORIA.bat, DESINSTALAR_AENZORIA.bat y ABRIR_AENZORIA.bat'}
         </span>
       </div>
 
-      {downloadError && (
-        <div className="rounded-xl bg-red-500/10 border border-red-400/30 px-4 py-2.5 text-xs text-red-200">
-          {downloadError}
+      {downloadProgress && (
+        <div className="rounded-xl bg-sky-500/10 border border-sky-400/25 px-4 py-2.5 text-xs text-sky-100 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium flex items-center gap-1.5">
+              {downloadProgress.completed ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>
+                    Descarga iniciada: {targetZipName}
+                    {downloadProgress.loadedMb
+                      ? ` (${downloadProgress.loadedMb} MB)`
+                      : ''}
+                  </span>
+                </>
+              ) : (
+                <span>
+                  Empaquetando y descargando {targetZipName}
+                  {downloadProgress.loadedMb
+                    ? ` · ${downloadProgress.loadedMb}${
+                        downloadProgress.totalMb
+                          ? ` / ${downloadProgress.totalMb}`
+                          : ''
+                      } MB`
+                    : '…'}
+                </span>
+              )}
+            </span>
+            {downloadProgress.percent !== null && (
+              <span className="font-mono-tabular text-sky-300">
+                {downloadProgress.percent}%
+              </span>
+            )}
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all duration-200"
+              style={{
+                width: `${downloadProgress.percent ?? 45}%`,
+                background: downloadProgress.completed
+                  ? '#34d399'
+                  : `linear-gradient(90deg, #38bdf8, ${accent})`,
+              }}
+            />
+          </div>
         </div>
       )}
 
@@ -240,31 +373,31 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
             <li>
               Descomprime el archivo{' '}
               <code className="px-1.5 py-0.5 rounded bg-black/40 text-sky-300">
-                AENZORIA-{version}-proyecto.zip
+                {targetZipName}
               </code>{' '}
               en tu computador (requiere Node.js instalado).
             </li>
             <li>
               Haz doble clic en{' '}
               <code className="px-1.5 py-0.5 rounded bg-black/40 text-sky-300">
+                INSTALAR_AENZORIA.bat
+              </code>{' '}
+              para instalarlo de verdad con acceso directo en Escritorio, Menú Inicio y desinstalador en Aplicaciones de Windows (o usa{' '}
+              <code className="px-1.5 py-0.5 rounded bg-black/40 text-sky-300">
                 COMPILAR_AENZORIA.bat
               </code>{' '}
-              para generar tu instalador oficial{' '}
+              para generar{' '}
               <code className="px-1.5 py-0.5 rounded bg-black/40 text-sky-300">
-                release\AENZORIASetup.exe
-              </code>{' '}
-              y{' '}
-              <code className="px-1.5 py-0.5 rounded bg-black/40 text-sky-300">
-                release\SHA256.txt
+                AENZORIA-Setup-1.5.2.exe
               </code>
-              .
+              ).
             </li>
             <li>
-              O abre{' '}
+              Para desinstalarlo por completo en cualquier momento, abre{' '}
               <code className="px-1.5 py-0.5 rounded bg-black/40 text-sky-300">
-                ABRIR_AENZORIA.bat
+                DESINSTALAR_AENZORIA.bat
               </code>{' '}
-              para ejecutar el notch flotante al instante sincronizado con tu PC.
+              o quítalo desde Configuración de Windows &gt; Aplicaciones.
             </li>
           </ol>
         </div>
@@ -282,7 +415,7 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
           <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
             <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>
-              SHA-256 de AENZORIASetup.exe — AENZORIA {version} (dentro del
+              SHA-256 de AENZORIA-Setup-1.5.2.exe — AENZORIA {version} (dentro del
               archivo ZIP):
             </span>
           </div>
@@ -309,7 +442,7 @@ export const DownloadSection: React.FC<{ accent?: string }> = ({
 
         <div className="font-mono-tabular text-xs text-sky-300 break-all bg-black/35 border border-white/6 rounded-lg px-3 py-2 select-all">
           {sha256 ||
-            'Pendiente de compilación — ejecuta COMPILAR_AENZORIA.bat (o npm run release:win) en Windows para calcular el SHA-256 de AENZORIASetup.exe.'}
+            'Pendiente de compilación — ejecuta COMPILAR_AENZORIA.bat (o npm run release:win) en Windows para calcular el SHA-256 de AENZORIA-Setup-1.5.2.exe.'}
         </div>
       </div>
     </section>

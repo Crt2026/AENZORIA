@@ -8,8 +8,8 @@ import {
   FileImage,
   FileText,
   FileVideo,
-  FolderPlus,
   GripVertical,
+  Inbox,
   Plus,
   Trash2,
 } from 'lucide-react';
@@ -158,7 +158,7 @@ export const ShelfPage: React.FC<ShelfPageProps> = ({
               onClick={() => fileRef.current?.click()}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium bg-white/8 hover:bg-white/14 text-zinc-200 cursor-pointer whitespace-nowrap"
             >
-              <FolderPlus className="w-3 h-3" />
+              <Plus className="w-3 h-3" />
               Agregar
             </button>
             {items.length > 0 && (
@@ -188,15 +188,19 @@ export const ShelfPage: React.FC<ShelfPageProps> = ({
       {tab === 'files' ? (
         <div className="flex-1 min-h-0 overflow-y-auto rounded-xl bg-[#111118] border border-white/8 p-1.5">
           {items.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-3">
-              <FileText className="w-5 h-5 text-zinc-600 mb-1" />
-              <p className="text-[11px] text-zinc-300 font-medium">
-                Arrastra archivos desde Windows encima del notch cerrado o aquí
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="w-full h-full rounded-lg border border-dashed border-white/16 hover:border-[#A855F7]/65 hover:bg-[#A855F7]/[0.05] transition-colors flex flex-col items-center justify-center text-center px-3 cursor-pointer"
+            >
+              <Inbox className="w-5 h-5 text-zinc-400 mb-1" />
+              <p className="text-[11.5px] text-zinc-200 font-semibold">
+                Drop files here
               </p>
-              <p className="text-[11px] text-zinc-500 mt-1">
-                También puedes arrastrar archivos guardados hacia otras aplicaciones.
+              <p className="text-[10.5px] text-zinc-500 mt-0.5">
+                Drag anything — click to open or copy
               </p>
-            </div>
+            </button>
           ) : (
             <ul className="divide-y divide-white/6">
               {items.map((item) => (

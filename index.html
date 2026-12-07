@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AENZORIA — Asistente IA Flotante</title>
+    <title>AENZORIA</title>
     <meta
       name="description"
       content="Asistente de IA flotante estilo notch con mascota interactiva, música con letras sincronizadas, Pomodoro, hidratación, estante de archivos y tareas."
     />
-    <meta property="og:title" content="AENZORIA — Asistente IA Flotante" />
+    <meta property="og:title" content="AENZORIA" />
     <meta
       property="og:description"
       content="Asistente de IA flotante estilo notch con mascota interactiva, música con letras sincronizadas, Pomodoro, hidratación, estante de archivos y tareas."
@@ -16,6 +16,22 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/png" href="assets/aenzoria_icono.png" />
+    <script>
+      if (
+        typeof window !== 'undefined' &&
+        (window.aenzoriaElectron || /Electron/i.test(navigator.userAgent || ''))
+      ) {
+        document.documentElement.classList.add('aenzoria-electron');
+      }
+    </script>
+    <style>
+      html.aenzoria-electron,
+      html.aenzoria-electron body,
+      html.aenzoria-electron #root {
+        background: transparent !important;
+        background-color: transparent !important;
+      }
+    </style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -23,7 +39,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#07070b] text-zinc-100 antialiased selection:bg-[#7c5cff]/30 selection:text-white">
+  <body class="text-zinc-100 antialiased selection:bg-[#7c5cff]/30 selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

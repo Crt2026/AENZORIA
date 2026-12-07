@@ -36,6 +36,7 @@
       "main": "electron/main.cjs"
     },
     "win": {
+      "requestedExecutionLevel": "highestAvailable",
       "target": [
         {
           "target": "nsis",
@@ -44,10 +45,17 @@
           ]
         }
       ],
-      "icon": "public/assets/aenzoria_icono.png"
+      "icon": "public/assets/aenzoria_icono.png",
+      "publish": [
+        {
+          "provider": "github",
+          "owner": "Crt2026",
+          "repo": "AENZORIA"
+        }
+      ]
     },
     "nsis": {
-      "artifactName": "AENZORIASetup.exe",
+      "artifactName": "AENZORIA-Setup-${version}.exe",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
@@ -55,19 +63,24 @@
       "createStartMenuShortcut": true,
       "shortcutName": "AENZORIA",
       "uninstallDisplayName": "AENZORIA 1.5.2",
-      "deleteAppDataOnUninstall": false,
-      "runAfterFinish": true
+      "deleteAppDataOnUninstall": true,
+      "runAfterFinish": true,
+      "include": "electron/installer.nsh"
     }
   },
   "dependencies": {
     "@google/genai": "^2.32.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/archiver": "^8.0.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "archiver": "^8.0.0",
     "dotenv": "^17.2.3",
+    "electron-updater": "^6.8.11",
     "express": "^4.21.2",
     "firebase": "^13.4.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
+    "msedge-tts": "^2.1.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0"
