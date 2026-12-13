@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AENZORIA 1.5.2 — Asistente IA flotante para Windows</title>
-    <meta name="description" content="AENZORIA 1.5.2: asistente flotante estilo Dynamic Island para Windows con música real SMTC/Spotify, letras LRCLIB, Gemini, tareas, Pomodoro, agua y una mascota robot-gato neón." />
+    <meta name="description" content="AENZORIA 1.5.2: asistente flotante estilo Dynamic Island para Windows con música real SMTC/Spotify, letras LRCLIB, Gemini, tareas, Pomodoro, agua, una mascota robot-gato neón y Ajustes rediseñados iOS 27 Glass." />
     <meta property="og:title" content="AENZORIA 1.5.2" />
     <meta property="og:description" content="Tu asistente flotante para Windows. Música real, productividad y Gemini en una píldora neón." />
     <meta property="og:type" content="website" />
@@ -131,6 +131,19 @@
       .step p { margin: 6px 0 0; font-size: 13px; }
       code { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #c9b8ff; background: rgba(255,255,255,.06); padding: 2px 6px; border-radius: 6px; }
 
+      /* NOVEDADES */
+      .novedades { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 34px; }
+      .shot { background: var(--card); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; transition: transform .2s ease, border-color .2s ease; }
+      .shot:hover { transform: translateY(-4px); border-color: rgba(124,92,255,.45); }
+      .shot img { display: block; width: 100%; height: auto; aspect-ratio: 1186 / 756; object-fit: cover; background: #0b0b0f; }
+      .shot .cap { padding: 12px 15px 14px; }
+      .shot .cap b { display: block; font-family: 'Plus Jakarta Sans', sans-serif; font-size: 14px; }
+      .shot .cap span { color: var(--muted); font-size: 12px; line-height: 1.5; }
+      .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 26px; }
+      .chip { font-size: 12px; font-weight: 600; color: #c9b8ff; background: rgba(124, 92, 255, .1); border: 1px solid rgba(124, 92, 255, .25); padding: 7px 12px; border-radius: 999px; }
+      .glass-note { margin-top: 26px; padding: 22px 24px; border-radius: 18px; border: 1px solid rgba(56,189,248,.25); background: linear-gradient(120deg, rgba(56,189,248,.09), rgba(124,92,255,.11)); font-size: 14px; color: #c7c9d3; line-height: 1.65; }
+      .glass-note b { color: #fff; }
+
       footer { border-top: 1px solid var(--line); padding: 26px 0; color: var(--muted); font-size: 13px; }
       .foot-in { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
       .foot-in a:hover { color: #fff; }
@@ -138,12 +151,14 @@
       @media (max-width: 900px) {
         .hero { grid-template-columns: 1fr; padding-top: 48px; }
         .features { grid-template-columns: repeat(2, 1fr); }
+        .novedades { grid-template-columns: repeat(2, 1fr); }
         .gallery { grid-template-columns: repeat(3, 1fr); }
         .steps { grid-template-columns: 1fr; }
         .nav-links { display: none; }
       }
       @media (max-width: 560px) {
         .features { grid-template-columns: 1fr; }
+        .novedades { grid-template-columns: 1fr; }
         .gallery { grid-template-columns: repeat(2, 1fr); }
         .download { padding: 30px 22px; }
       }
@@ -155,6 +170,7 @@
         <a class="brand" href="#top"><img src="assets/aenzoria_icono.png" alt="" /> AENZORIA</a>
         <div class="nav-links">
           <a href="#demo">Demo</a>
+          <a href="#novedades">Novedades</a>
           <a href="#features">Características</a>
           <a href="#mascota">Mascota</a>
           <a href="#download">Descarga</a>
@@ -165,7 +181,7 @@
 
     <header class="wrap hero" id="top">
       <div>
-        <span class="pill-badge"><span class="dot"></span> v1.5.2 · Disponible para Windows 10/11</span>
+        <span class="pill-badge"><span class="dot"></span> v1.5.2 · Nuevos Ajustes iOS 27 Glass</span>
         <h1>Tu escritorio,<br /><span class="grad">con vida propia.</span></h1>
         <p class="lede">AENZORIA es un asistente flotante estilo Dynamic Island con identidad propia: un gatito robot neón que vive en la muesca superior, reproduce tu música real, organiza tu día y te responde con Gemini.</p>
         <div class="btns">
@@ -190,6 +206,50 @@
         <h2>Mira todo en 21 segundos</h2>
         <p class="sub">Nuevo guion, ritmo más ágil y un cierre con logo animado. Con narración en español y música de fondo: de la píldora compacta al panel expandido, música, productividad, chat y la mascota reaccionando. Sin cuentas falsas ni datos inventados.</p>
         <div class="device" style="margin-top:28px;max-width:900px"><video src="assets/aenzoria-demo.mp4" controls playsinline preload="metadata" style="width:100%;border-radius:18px;display:block"></video></div>
+      </div>
+    </section>
+
+    <section id="novedades">
+      <div class="wrap">
+        <span class="kicker">Novedades v1.5.2</span>
+        <h2>Ajustes rediseñados, estilo iOS 27 Glass</h2>
+        <p class="sub">Toda la configuración de AENZORIA vive ahora en una sola ventana con estética glass, interruptores estilo iOS y 16 pestañas: desde la mascota y las letras hasta el agua, el Pomodoro y las actualizaciones. Cada cambio se aplica al instante y se guarda solo.</p>
+        <div class="glass-note">Nuevo <b>tema iOS 27 Glass</b>: superficies translúcidas, bordes neón suaves y controles tipo iOS. Cambia entre notch <b>Classic</b> o <b>Floating</b>, ajusta escala, posición y DPI por monitor, y activa o desactiva páginas con los interruptores verdes.</div>
+        <div class="novedades">
+          <div class="shot"><img src="assets/novedades/ajustes-general.webp" alt="Ajustes generales de AENZORIA" loading="lazy" /><div class="cap"><b>General</b><span>Inicio con Windows, escala del notch y nombre del asistente.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-pantallas.webp" alt="Ajustes de pantallas de AENZORIA" loading="lazy" /><div class="cap"><b>Pantallas</b><span>Detección de monitores, DPI, frecuencia y posición del notch.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-paginas.webp" alt="Ajustes de páginas de AENZORIA" loading="lazy" /><div class="cap"><b>Páginas</b><span>Reordena y activa páginas con interruptores estilo iOS.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-apariencia.webp" alt="Ajustes de apariencia de AENZORIA" loading="lazy" /><div class="cap"><b>Apariencia</b><span>Tema iOS 27 Glass, notch Classic o Floating y acentos.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-mascota.webp" alt="Ajustes de la mascota de AENZORIA" loading="lazy" /><div class="cap"><b>Mascota</b><span>Modo automático o pose fija, reacciones y prueba de voz.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-musica-letras.webp" alt="Ajustes de música y letras de AENZORIA" loading="lazy" /><div class="cap"><b>Música y letras</b><span>Letras LRCLIB, anticipación y sincronización SMTC/Spotify.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-notificaciones.webp" alt="Ajustes de notificaciones de AENZORIA" loading="lazy" /><div class="cap"><b>Notificaciones</b><span>Avisos, vista previa y tarjetas de Hoy, Calendar y Tasks.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-widgets.webp" alt="Ajustes de widgets de AENZORIA" loading="lazy" /><div class="cap"><b>Widgets</b><span>Elige los widgets activos, su posición y el orden de la página.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-tareas.webp" alt="Ajustes de tareas de AENZORIA" loading="lazy" /><div class="cap"><b>Tareas</b><span>Recordatorios, snooze, inicio de semana y vista por defecto.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-pomodoro.webp" alt="Ajustes de Pomodoro de AENZORIA" loading="lazy" /><div class="cap"><b>Pomodoro</b><span>Duraciones de foco, descansos y auto-inicio del siguiente ciclo.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-agua.webp" alt="Ajustes de agua de AENZORIA" loading="lazy" /><div class="cap"><b>Agua</b><span>Meta diaria, tamaño de botella y horario de recordatorios.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-estante.webp" alt="Ajustes del estante de AENZORIA" loading="lazy" /><div class="cap"><b>Estante</b><span>Portapapeles, historial, OCR con Ctrl+Alt+T y persistencia.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-hud.webp" alt="Ajustes de HUD y avisos de AENZORIA" loading="lazy" /><div class="cap"><b>HUD y avisos</b><span>Indicadores de volumen, brillo, Caps Lock, idioma y batería.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-actualizaciones.webp" alt="Ajustes de actualizaciones de AENZORIA" loading="lazy" /><div class="cap"><b>Actualizaciones</b><span>Canal oficial, versión instalada y búsqueda de actualizaciones.</span></div></div>
+          <div class="shot"><img src="assets/novedades/ajustes-acerca.webp" alt="Acerca de AENZORIA" loading="lazy" /><div class="cap"><b>Acerca de</b><span>Versión 1.5.2, descarga directa y enlaces del proyecto.</span></div></div>
+        </div>
+        <div class="chips">
+          <span class="chip">General</span>
+          <span class="chip">Pantallas</span>
+          <span class="chip">Páginas</span>
+          <span class="chip">Apariencia</span>
+          <span class="chip">Mascota</span>
+          <span class="chip">Música y letras</span>
+          <span class="chip">Notificaciones</span>
+          <span class="chip">Widgets</span>
+          <span class="chip">Ask AENZORIA · API Key y modelo Gemini</span>
+          <span class="chip">Tareas</span>
+          <span class="chip">Pomodoro</span>
+          <span class="chip">Agua</span>
+          <span class="chip">Estante</span>
+          <span class="chip">HUD y avisos</span>
+          <span class="chip">Actualizaciones</span>
+          <span class="chip">Acerca de</span>
+        </div>
       </div>
     </section>
 
