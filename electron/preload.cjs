@@ -9,6 +9,12 @@ contextBridge.exposeInMainWorld('aenzoriaElectron', {
   setNotchPinned: (pinned) => {
     ipcRenderer.send('notch:set-pinned', Boolean(pinned));
   },
+  onSetExpanded: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, expanded) => cb(Boolean(expanded));
+    ipcRenderer.on('set-expanded', listener);
+    return () => ipcRenderer.removeListener('set-expanded', listener);
+  },
   onForceCollapse: (cb) => {
     const listener = (_event, info) => cb(info);
     ipcRenderer.on('force-collapse-notch', listener);
@@ -41,6 +47,9 @@ contextBridge.exposeInMainWorld('aenzoriaElectron', {
       focusable: Boolean(focusable),
       focusNow: Boolean(focusNow),
     });
+  },
+  setTouchActive: (active) => {
+    ipcRenderer.send('notch:touch-active', Boolean(active));
   },
   setAutoLaunch: (enabled) => ipcRenderer.invoke('app:set-auto-launch', Boolean(enabled)),
   getAutoLaunch: () => ipcRenderer.invoke('app:get-auto-launch'),

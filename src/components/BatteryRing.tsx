@@ -106,8 +106,10 @@ export const BatteryRing: React.FC<BatteryRingProps> = React.memo(
               className={`font-display font-bold tabular-nums tracking-tighter ${
                 charging
                   ? 'text-[7.5px] text-[#dcfce7]'
-                  : clamped <= 20
+                  : clamped < 15
                   ? 'text-[8px] text-red-200'
+                  : clamped < 30
+                  ? 'text-[8px] text-orange-200'
                   : 'text-[8px] text-white'
               }`}
             >
@@ -131,10 +133,10 @@ export const BatteryRing: React.FC<BatteryRingProps> = React.memo(
               {clamped}%
             </span>
           </div>
-        ) : isHudCompact && charging ? (
+        ) : !showPercentInside && charging ? (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <Zap
-              className="w-2.5 h-2.5"
+              className={isHudCompact ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'}
               style={{ color: boltColor, fill: boltColor }}
               aria-hidden="true"
             />

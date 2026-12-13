@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-const WEEKDAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const WEEKDAYS_SHORT = ['do,', 'lu,', 'ma,', 'mi,', 'ju,', 'vi,', 'sá,'];
 const MONTHS_SHORT = [
-  'ene',
-  'feb',
-  'mar',
-  'abr',
-  'may',
-  'jun',
-  'jul',
-  'ago',
-  'sep',
-  'oct',
-  'nov',
-  'dic',
+  'ene.',
+  'feb.',
+  'mar.',
+  'abr.',
+  'may.',
+  'jun.',
+  'jul.',
+  'ago.',
+  'sep.',
+  'oct.',
+  'nov.',
+  'dic.',
 ];
 
 interface OsTimeConfig {
@@ -66,7 +66,7 @@ export function formatSystemClock(date: Date = getEffectiveLocalDate()): string 
 
 export function formatLocalDateHeader(date: Date = getEffectiveLocalDate()): string {
   const dd = String(date.getDate()).padStart(2, '0');
-  return `${WEEKDAYS_SHORT[date.getDay()]}, ${dd} ${MONTHS_SHORT[date.getMonth()]} ${date.getFullYear()}`;
+  return `${WEEKDAYS_SHORT[date.getDay()]} ${dd} ${MONTHS_SHORT[date.getMonth()]} ${date.getFullYear()}`;
 }
 
 export function formatLocalYmd(date: Date = getEffectiveLocalDate()): string {

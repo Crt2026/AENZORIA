@@ -3,10 +3,8 @@ import {
   Calendar,
   CalendarPlus,
   Check,
-  CheckSquare,
   Pencil,
   Plus,
-  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -104,21 +102,27 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   };
 
   return (
-    <div className="flex items-stretch gap-3 h-full px-1 py-0.5">
-      {/* Left: Progress Ring + Actions */}
-      <div className="w-[132px] shrink-0 flex flex-col items-center justify-between border-r border-white/8 pr-2.5 gap-1.5">
-        <div className="flex flex-col items-center gap-1 w-full">
+    <div className="flex items-stretch gap-2 h-full px-1 py-0.5">
+      {/* Left: iOS 27 Liquid Glass Reminders Progress Card */}
+      <div
+        className="ios27-glass-card w-[112px] shrink-0 rounded-[16px] px-2 py-2 flex flex-col items-center justify-between gap-1"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 50% 18%, rgba(48, 209, 88, 0.2), transparent 65%)',
+        }}
+      >
+        <div className="flex flex-col items-center gap-0.5 w-full">
           <RingProgress
             value={pct}
-            size={62}
-            strokeWidth={5.5}
-            color="#22C55E"
+            size={50}
+            strokeWidth={4.5}
+            color="#30D158"
             label={`${doneCount}/${tasks.length}`}
             sublabel="Hoy"
           />
           {googleConnected ? (
-            <div className="text-[10px] text-zinc-400 truncate w-full text-center">
-              <Calendar className="w-2.5 h-2.5 inline mr-1 text-[#38BDF8]" />
+            <div className="text-[9px] text-white/55 truncate w-full text-center">
+              <Calendar className="w-2.5 h-2.5 inline mr-0.5 text-[#0A84FF]" />
               {todayCalendar.todayEvents.length} evento(s)
             </div>
           ) : (
@@ -126,7 +130,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
               <button
                 type="button"
                 onClick={onConnectGoogle}
-                className="text-[10px] text-[#38BDF8] hover:underline cursor-pointer"
+                className="text-[9px] font-medium text-[#64D2FF] hover:underline cursor-pointer"
               >
                 Conectar Calendar
               </button>
@@ -141,10 +145,14 @@ export const TasksPage: React.FC<TasksPageProps> = ({
               setAdding((v) => !v);
               setEditingMode(false);
             }}
-            className="inline-flex items-center justify-center gap-0.5 px-1.5 py-1 rounded-lg text-[10px] font-semibold bg-[#22C55E] hover:bg-[#1ea850] text-black transition-colors cursor-pointer"
+            className="ios27-specular-btn min-h-[25px] inline-flex items-center justify-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold bg-[#30D158] hover:bg-[#3ee067] text-black transition-colors cursor-pointer"
+            style={{
+              backgroundImage:
+                'linear-gradient(180deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0) 60%)',
+            }}
           >
-            <Plus className="w-3 h-3" />
-            Add
+            <Plus className="w-2.5 h-2.5" />
+            Nueva
           </button>
           <button
             type="button"
@@ -152,95 +160,106 @@ export const TasksPage: React.FC<TasksPageProps> = ({
               setEditingMode((v) => !v);
               setAdding(false);
             }}
-            className={`inline-flex items-center justify-center gap-0.5 px-1.5 py-1 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+            className={`min-h-[25px] inline-flex items-center justify-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9.5px] font-medium transition-colors cursor-pointer ${
               editingMode
-                ? 'bg-white text-black font-semibold'
-                : 'bg-white/8 hover:bg-white/14 text-zinc-200'
+                ? 'bg-white text-black font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.9)]'
+                : 'ios27-glass-control text-white'
             }`}
           >
             <Pencil className="w-2.5 h-2.5" />
-            {editingMode ? 'Done' : 'Edit'}
+            {editingMode ? 'Listo' : 'Editar'}
           </button>
         </div>
       </div>
 
-      {/* Right: Pending & Completed Tasks List */}
-      <div className="flex-1 min-w-0 flex flex-col gap-1.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold text-zinc-300">
-            Tasks ({doneCount}/{tasks.length})
+      {/* Right: iOS 27 Liquid Glass Reminders List */}
+      <div className="flex-1 min-w-0 flex flex-col gap-1">
+        <div className="flex items-center justify-between px-0.5">
+          <span className="text-[10.5px] font-semibold text-white/80">
+            Recordatorios ({doneCount}/{tasks.length})
           </span>
           {doneCount > 0 && (
             <button
               type="button"
               onClick={onClearDone}
-              className="text-[10px] text-zinc-400 hover:text-white cursor-pointer"
+              className="min-h-[22px] px-2 rounded-full text-[10px] font-medium text-[#64D2FF] hover:text-white hover:bg-white/10 cursor-pointer"
             >
-              Clear done
+              Limpiar listas
             </button>
           )}
         </div>
 
         {adding && (
-          <form onSubmit={handleCreate} className="flex items-center gap-2">
+          <form onSubmit={handleCreate} className="flex items-center gap-1.5">
             <input
               type="text"
               autoFocus
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onFocus={(e) => {
+                const el = e.currentTarget;
+                window.setTimeout(() => {
+                  el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }, 90);
+              }}
               placeholder="Ej: Estudiar cálculo @18:30"
-              className="flex-1 bg-[#181822] border border-[#22C55E]/60 rounded-xl px-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none"
+              className="ios27-glass-input flex-1 min-h-[28px] rounded-full px-3 py-0.5 text-[11px] text-white placeholder:text-white/40 focus:outline-none focus:border-[#30D158]/70"
             />
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-xl bg-[#22C55E] text-black text-xs font-semibold cursor-pointer"
+              className="ios27-specular-btn min-h-[28px] px-3 py-0.5 rounded-full bg-[#30D158] text-black text-[11px] font-semibold cursor-pointer"
             >
               Guardar
             </button>
           </form>
         )}
 
-        <div className="flex-1 min-h-0 overflow-y-auto rounded-xl bg-[#111118] border border-white/8 p-1.5">
+        <div className="ios27-glass-card ios-scroll-area flex-1 min-h-0 overflow-y-auto rounded-[16px] p-1">
           {tasks.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-4">
-              <p className="text-xs text-zinc-400">
-                No hay tareas pendientes. Pulsa{' '}
-                <span className="text-white font-medium">Add</span> y usa{' '}
-                <span className="font-mono text-zinc-300">@18:30</span> para
-                recordatorios.
+            <div className="h-full flex flex-col items-center justify-center text-center px-3">
+              <p className="text-[11px] text-white/55">
+                Sin recordatorios pendientes. Pulsa{' '}
+                <span className="text-white font-semibold">Nueva</span> y usa{' '}
+                <span className="font-mono text-white/80">@18:30</span> para hora.
               </p>
             </div>
           ) : (
-            <ul className="space-y-1">
+            <ul className="divide-y divide-white/[0.07]">
               {tasks.map((task) => (
                 <li
                   key={task.id}
-                  className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg hover:bg-white/[0.04]"
+                  className="flex items-center justify-between gap-1 px-1.5 py-0.5 hover:bg-white/[0.06] rounded-xl transition-colors"
                 >
                   {editingId === task.id ? (
-                    <div className="flex items-center gap-1.5 flex-1">
+                    <div className="flex items-center gap-1 flex-1">
                       <input
                         type="text"
                         autoFocus
                         value={editText}
                         onChange={(e) => setEditText(e.target.value)}
+                        onFocus={(e) => {
+                          const el = e.currentTarget;
+                          window.setTimeout(() => {
+                            el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                          }, 90);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') commitEdit(task.id);
                           if (e.key === 'Escape') setEditingId(null);
                         }}
-                        className="flex-1 bg-[#1b1c26] border border-white/20 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+                        className="ios27-glass-input flex-1 min-h-[26px] rounded-full px-2.5 py-0.5 text-[11px] text-white focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => commitEdit(task.id)}
-                        className="p-1 rounded bg-[#22C55E] text-black cursor-pointer"
+                        className="w-6 h-6 rounded-full flex items-center justify-center bg-[#30D158] text-black cursor-pointer shrink-0"
                       >
                         <Check className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingId(null)}
-                        className="p-1 rounded bg-white/10 text-zinc-300 cursor-pointer"
+                        className="w-6 h-6 rounded-full flex items-center justify-center bg-white/12 text-white/75 cursor-pointer shrink-0"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -250,27 +269,31 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                       <button
                         type="button"
                         onClick={() => onToggleTask(task.id)}
-                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                        className="min-h-[26px] flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer px-0.5 rounded-md"
                       >
-                        {task.d ? (
-                          <CheckSquare className="w-4 h-4 text-[#22C55E] shrink-0" />
-                        ) : (
-                          <Square className="w-4 h-4 text-zinc-500 shrink-0" />
-                        )}
                         <span
-                          className={`text-xs truncate ${
+                          className={`w-[15px] h-[15px] rounded-full flex items-center justify-center shrink-0 transition-all border ${
                             task.d
-                              ? 'line-through text-zinc-500'
-                              : 'text-zinc-100'
+                              ? 'bg-[#30D158] border-[#30D158] text-black shadow-[0_0_8px_rgba(48,209,88,0.45)]'
+                              : 'border-white/35 bg-white/[0.04]'
+                          }`}
+                        >
+                          {task.d && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
+                        </span>
+                        <span
+                          className={`text-[11px] truncate ${
+                            task.d
+                              ? 'line-through text-white/40'
+                              : 'text-white'
                           }`}
                         >
                           {task.t}
                         </span>
                       </button>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
                         {task.due && (
-                          <span className="text-[11px] font-mono-tabular text-zinc-400">
+                          <span className="text-[10px] font-mono-tabular text-white/45 pr-0.5">
                             {task.due.slice(11, 16)}
                           </span>
                         )}
@@ -279,19 +302,19 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                             type="button"
                             onClick={() => onSyncTaskToCalendar(task)}
                             title="Añadir a Google Calendar"
-                            className="p-1 rounded text-zinc-400 hover:text-[#38BDF8] cursor-pointer"
+                            className="w-6 h-6 rounded-full flex items-center justify-center text-white/50 hover:text-[#64D2FF] hover:bg-white/10 cursor-pointer"
                           >
-                            <CalendarPlus className="w-3.5 h-3.5" />
+                            <CalendarPlus className="w-3 h-3" />
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => startEditItem(task)}
                           title="Editar"
-                          className={`p-1 rounded cursor-pointer ${
+                          className={`w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/10 cursor-pointer ${
                             editingMode
-                              ? 'text-zinc-200 hover:text-white'
-                              : 'text-zinc-500 hover:text-zinc-200'
+                              ? 'text-white'
+                              : 'text-white/45 hover:text-white'
                           }`}
                         >
                           <Pencil className="w-3 h-3" />
@@ -300,9 +323,9 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                           type="button"
                           onClick={() => onDeleteTask(task.id)}
                           aria-label="Eliminar tarea"
-                          className="p-1 rounded text-zinc-500 hover:text-red-400 cursor-pointer"
+                          className="w-6 h-6 rounded-full flex items-center justify-center text-white/45 hover:text-[#FF3B30] hover:bg-[#FF3B30]/12 cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                     </>

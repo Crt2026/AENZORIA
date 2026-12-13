@@ -245,7 +245,7 @@ namespace AenzoriaAudio {
         public static int GetVolume() {
             try {
                 var v = EnsureEndpoint(false);
-                if (v == null) return 100;
+                if (v == null) return -1;
                 float scalar;
                 v.GetMasterVolumeLevelScalar(out scalar);
                 return Math.Max(0, Math.Min(100, (int)Math.Round(scalar * 100.0)));
@@ -253,12 +253,12 @@ namespace AenzoriaAudio {
                 try {
                     ReleaseEndpoint();
                     var v = EnsureEndpoint(true);
-                    if (v == null) return 100;
+                    if (v == null) return -1;
                     float scalar;
                     v.GetMasterVolumeLevelScalar(out scalar);
                     return Math.Max(0, Math.Min(100, (int)Math.Round(scalar * 100.0)));
                 } catch {
-                    return 100;
+                    return -1;
                 }
             }
         }
@@ -328,17 +328,105 @@ namespace AenzoriaAudio {
             }
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public UIntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct INPUTUNION {
+            [FieldOffset(0)] public KEYBDINPUT ki;
+            [FieldOffset(0)] public long padding0;
+            [FieldOffset(8)] public long padding1;
+            [FieldOffset(16)] public long padding2;
+            [FieldOffset(24)] public long padding3;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT {
+            public uint type;
+            public INPUTUNION U;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
         [DllImport("user32.dll")]
-        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
         [DllImport("user32.dll")]
         private static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
         public static void SendMediaKey(byte vk) {
             byte scan = (byte)(MapVirtualKey(vk, 0) & 0xFF);
-            keybd_event(vk, scan, 1, UIntPtr.Zero); // KEYEVENTF_EXTENDEDKEY
-            System.Threading.Thread.Sleep(18);
-            keybd_event(vk, scan, 3, UIntPtr.Zero); // KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+            try {
+                INPUT[] inputs = new INPUT[2];
+                inputs[0].type = 1; // INPUT_KEYBOARD
+                inputs[0].U.ki.wVk = vk;
+                inputs[0].U.ki.wScan = scan;
+                inputs[0].U.ki.dwFlags = 0x0001; // KEYEVENTF_EXTENDEDKEY
+                inputs[1].type = 1;
+                inputs[1].U.ki.wVk = vk;
+                inputs[1].U.ki.wScan = scan;
+                inputs[1].U.ki.dwFlags = 0x0003; // KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+                uint sent = SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+                if (sent > 0) return;
+            } catch {}
+            keybd_event(vk, scan, 0x0001, UIntPtr.Zero);
+            System.Threading.Thread.Sleep(22);
+            keybd_event(vk, scan, 0x0003, UIntPtr.Zero);
+        }
+
+        public static bool SendAppCommand(string procHint, int appCommandId) {
+            string hint = (procHint ?? "").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(hint)) return false;
+            IntPtr lParam = new IntPtr(appCommandId << 16);
+            bool sentAny = false;
+            try {
+                EnumWindows((hWnd, _) => {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    uint pid = 0;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (pid == 0) return true;
+                    Process proc = null;
+                    try {
+                        proc = Process.GetProcessById((int)pid);
+                        string name = (proc != null && proc.ProcessName != null) ? proc.ProcessName.ToLowerInvariant() : "";
+                        if (!string.IsNullOrEmpty(name) && (name.Contains(hint) || hint.Contains(name))) {
+                            IntPtr res;
+                            IntPtr ok = SendMessageTimeout(hWnd, 0x0319, hWnd, lParam, 0x0002, 160, out res);
+                            if (ok != IntPtr.Zero) {
+                                sentAny = true;
+                            }
+                        }
+                    } catch {
+                    } finally {
+                        if (proc != null) {
+                            try { proc.Dispose(); } catch {}
+                        }
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            } catch {}
+            return sentAny;
         }
     }
 
@@ -606,12 +694,25 @@ namespace AenzoriaAudio {
         private static bool _lastChromeFocused = false;
         private static bool _lastFullscreen = false;
         private static bool _lastMaximized = false;
+        private static bool _leftWasDown = false;
+        private static bool _rightWasDown = false;
 
         public static int GetMouseButtonsMask() {
             int m = 0;
             try {
-                if ((GetAsyncKeyState(0x01) & 0x8000) != 0) m |= 1;
-                if ((GetAsyncKeyState(0x02) & 0x8000) != 0) m |= 2;
+                short sL = GetAsyncKeyState(0x01);
+                bool lDown = (sL & 0x8000) != 0;
+                if ((lDown && !_leftWasDown) || (!lDown && !_leftWasDown && (sL & 0x0001) != 0)) {
+                    m |= 1;
+                }
+                _leftWasDown = lDown;
+
+                short sR = GetAsyncKeyState(0x02);
+                bool rDown = (sR & 0x8000) != 0;
+                if ((rDown && !_rightWasDown) || (!rDown && !_rightWasDown && (sR & 0x0001) != 0)) {
+                    m |= 2;
+                }
+                _rightWasDown = rDown;
             } catch {}
             return m;
         }
@@ -710,7 +811,7 @@ namespace AenzoriaAudio {
                                 System.Drawing.Rectangle wa = scrObj.WorkingArea;
                                 int w = r.Right - r.Left;
                                 int h = r.Bottom - r.Top;
-                                if (w >= scr.Width - 2 && h >= scr.Height - 2 && r.Left <= scr.Left + 2 && r.Top <= scr.Top + 2) {
+                                if (!zoomed && w >= scr.Width - 2 && h >= scr.Height - 2 && r.Left <= scr.Left + 2 && r.Top <= scr.Top + 2) {
                                     fs = true;
                                 }
                                 if (zoomed || fs || (r.Top <= wa.Top + 12 && w >= (int)(wa.Width * 0.68) && h >= (int)(wa.Height * 0.78))) {
@@ -822,8 +923,9 @@ function Await-WinRT($op, $resultType) {
     if ($null -eq $op -or $null -eq $script:AsTaskGeneric) { return $null }
     $m = $script:AsTaskGeneric.MakeGenericMethod($resultType)
     $t = $m.Invoke($null, @($op))
-    $t.Wait()
-    return $t.Result
+    $t.Wait(1500) | Out-Null
+    if ($t.IsCompleted -and -not $t.IsFaulted) { return $t.Result }
+    return $null
 }
 
 function Await-WinRTAction($op) {
@@ -836,7 +938,7 @@ function Await-WinRTAction($op) {
     }) | Select-Object -First 1
     if ($null -eq $m) { return }
     $t = $m.Invoke($null, @($op))
-    $t.Wait()
+    $t.Wait(1500) | Out-Null
 }
 
 # --- SMTC ---
@@ -853,13 +955,13 @@ function Get-SmtcSourceLabel([string]$appId) {
     $low = $appId.ToLowerInvariant()
     if ($low -match 'spotify') { return 'Spotify' }
     if ($low -match 'chrome') { return 'Chrome' }
+    if ($low -match 'zune|wmplayer|mediaplayer') { return 'Windows Media' }
     if ($low -match 'msedge|edge') { return 'Edge' }
     if ($low -match 'firefox') { return 'Firefox' }
     if ($low -match 'brave') { return 'Brave' }
     if ($low -match 'opera') { return 'Opera' }
     if ($low -match 'vlc') { return 'VLC' }
     if ($low -match 'applemusic|itunes') { return 'Apple Music' }
-    if ($low -match 'zune|mediaplayer') { return 'Media Player' }
     $clean = ($appId -replace '\.exe$', '' -replace '!.*$', '').Trim()
     if ($clean -match '([A-Za-z0-9_-]+)$') {
         $tail = $Matches[1]
@@ -868,6 +970,19 @@ function Get-SmtcSourceLabel([string]$appId) {
         }
     }
     return $clean
+}
+
+function Get-SmtcSourceRank([string]$appId) {
+    if ([string]::IsNullOrWhiteSpace($appId)) { return 99 }
+    $low = $appId.ToLowerInvariant()
+    if ($low -match 'spotify') { return 0 }
+    if ($low -match 'chrome') { return 1 }
+    if ($low -match 'zune|wmplayer|mediaplayer') { return 2 }
+    if ($low -match 'msedge|edge') { return 3 }
+    if ($low -match 'vlc') { return 4 }
+    if ($low -match 'firefox') { return 5 }
+    if ($low -match 'applemusic|itunes') { return 6 }
+    return 10
 }
 
 function Init-SmtcManager {
@@ -913,6 +1028,39 @@ function Get-SpotifyProcessMediaFallback {
     return $null
 }
 
+function Get-ChromeMediaFallback {
+    try {
+        $chProcs = @(Get-Process -Name 'chrome' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and -not [string]::IsNullOrWhiteSpace($_.MainWindowTitle) })
+        foreach ($ch in $chProcs) {
+            $raw = ([string]$ch.MainWindowTitle).Trim()
+            if (-not $raw) { continue }
+            $clean = ($raw -replace '\s*-\s*Google Chrome.*$', '').Trim()
+            if ($clean -match '^(.+?)\s*-\s*(YouTube Music|YouTube|Spotify|SoundCloud|Twitch)$') {
+                $main = $Matches[1].Trim()
+                $svc = $Matches[2].Trim()
+                if (-not $main -or $main -eq 'YouTube' -or $main -eq 'YouTube Music' -or $main -eq 'Home') { continue }
+                $title = $main
+                $artist = $svc
+                $dashIdx = $main.IndexOf(' - ')
+                if ($dashIdx -gt 0 -and ($dashIdx + 3) -lt $main.Length) {
+                    $artist = $main.Substring(0, $dashIdx).Trim()
+                    $title = $main.Substring($dashIdx + 3).Trim()
+                }
+                return @{
+                    available = $true
+                    playing = $true
+                    title = $title
+                    artist = $artist
+                    album = ''
+                    sourceApp = 'chrome.exe'
+                    sourceLabel = 'Chrome'
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
 function Get-BestSmtcSession {
     if ($null -eq $script:SmtcManager) { return $null }
     try {
@@ -921,24 +1069,33 @@ function Get-BestSmtcSession {
         if ($null -ne $all) {
             if (-not [string]::IsNullOrWhiteSpace($script:PreferredSmtcAppId)) {
                 foreach ($s in $all) {
+                    if ($null -eq $s) { continue }
                     $appId = [string]$s.SourceAppUserModelId
                     if ($appId -eq $script:PreferredSmtcAppId) {
                         $pbPref = $s.GetPlaybackInfo()
                         if ([string]$pbPref.PlaybackStatus -ne 'Closed') {
-                            return $s
+                            $pPref = $null
+                            try { $pPref = Await-WinRT ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]) } catch {}
+                            $tPref = if ($null -ne $pPref) { [string]$pPref.Title } else { '' }
+                            if (-not [string]::IsNullOrWhiteSpace($tPref)) {
+                                return $s
+                            }
                         }
                     }
                 }
                 $script:PreferredSmtcAppId = ''
             }
-            # Prefer actively playing Spotify session first so browser tabs never shadow Spotify Desktop
+            # Prefer actively playing Spotify session first so browser tabs never shadow Spotify Desktop unless user picked another source
             $playingSpotify = $null
             $playingOther = $null
             $pausedSpotify = $null
             foreach ($s in $all) {
+                if ($null -eq $s) { continue }
                 $appId = [string]$s.SourceAppUserModelId
                 $pb = $s.GetPlaybackInfo()
-                $isPlaying = ([string]$pb.PlaybackStatus -eq 'Playing')
+                $st = [string]$pb.PlaybackStatus
+                if ($st -eq 'Closed') { continue }
+                $isPlaying = ($st -eq 'Playing')
                 $isSpotify = ($appId -match 'spotify')
                 if ($isPlaying -and $isSpotify) { $playingSpotify = $s; break }
                 if ($isPlaying -and $null -eq $playingOther) { $playingOther = $s }
@@ -950,7 +1107,10 @@ function Get-BestSmtcSession {
                 if ([string]$pbCurr.PlaybackStatus -eq 'Playing') { return $curr }
             }
             if ($null -ne $playingOther) { return $playingOther }
-            if ($null -ne $curr) { return $curr }
+            if ($null -ne $curr) {
+                $pbCurr2 = $curr.GetPlaybackInfo()
+                if ([string]$pbCurr2.PlaybackStatus -ne 'Closed') { return $curr }
+            }
             if ($null -ne $pausedSpotify) { return $pausedSpotify }
         }
         return $curr
@@ -979,16 +1139,81 @@ function Get-SmtcSessionsSnapshot {
             $a = if ($null -ne $p) { [string]$p.Artist } else { '' }
             if ([string]::IsNullOrWhiteSpace($t)) { continue }
             $seen[$appId] = $true
-            $list += @{
+            $list += [PSCustomObject]@{
                 id = $appId
                 label = (Get-SmtcSourceLabel $appId)
                 title = $t
                 artist = $a
                 playing = ($st -eq 'Playing')
+                rank = (Get-SmtcSourceRank $appId)
             }
         }
+        $ordered = @($list | Sort-Object -Property rank, id | ForEach-Object {
+            @{
+                id = $_.id
+                label = $_.label
+                title = $_.title
+                artist = $_.artist
+                playing = $_.playing
+            }
+        })
+        return $ordered
     } catch {}
     return $list
+}
+
+function Get-SmtcCapabilities($playback, [bool]$isWinRt = $true) {
+    if ($null -eq $playback -or $null -eq $playback.Controls) {
+        if ($isWinRt) {
+            return @{
+                canPlayPause = $true
+                canPlay = $true
+                canPause = $true
+                canNext = $true
+                canPrev = $true
+                canSeek = $false
+                canShuffle = $false
+                canRepeat = $false
+            }
+        }
+        return @{
+            canPlayPause = $true
+            canPlay = $true
+            canPause = $true
+            canNext = $true
+            canPrev = $true
+            canSeek = $false
+            canShuffle = $false
+            canRepeat = $false
+        }
+    }
+    try {
+        $c = $playback.Controls
+        $canPlay = [bool]$c.IsPlayEnabled
+        $canPause = [bool]$c.IsPauseEnabled
+        $canToggle = [bool]$c.IsPlayPauseToggleEnabled
+        return @{
+            canPlayPause = ($canToggle -or $canPlay -or $canPause)
+            canPlay = ($canPlay -or $canToggle)
+            canPause = ($canPause -or $canToggle)
+            canNext = [bool]$c.IsNextEnabled
+            canPrev = [bool]$c.IsPreviousEnabled
+            canSeek = [bool]$c.IsPlaybackPositionEnabled
+            canShuffle = [bool]$c.IsShuffleEnabled
+            canRepeat = [bool]$c.IsRepeatEnabled
+        }
+    } catch {
+        return @{
+            canPlayPause = $true
+            canPlay = $true
+            canPause = $true
+            canNext = $true
+            canPrev = $true
+            canSeek = $false
+            canShuffle = $false
+            canRepeat = $false
+        }
+    }
 }
 
 function Emit-SmtcState([bool]$Force = $false) {
@@ -1005,6 +1230,7 @@ function Emit-SmtcState([bool]$Force = $false) {
         $sourceApp = ''
         $sourceLabel = ''
         $isAvailable = $false
+        $fromWinRt = $false
 
         if ($null -ne $session) {
             try { $props = Await-WinRT ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]) } catch {}
@@ -1017,10 +1243,14 @@ function Emit-SmtcState([bool]$Force = $false) {
             $sourceApp = [string]$session.SourceAppUserModelId
             $sourceLabel = Get-SmtcSourceLabel $sourceApp
             $isAvailable = (-not [string]::IsNullOrWhiteSpace($title)) -and ($status -ne 'Closed')
+            if ($isAvailable) { $fromWinRt = $true }
         }
 
         if (-not $isAvailable) {
             $spFb = Get-SpotifyProcessMediaFallback
+            if ($null -eq $spFb) {
+                $spFb = Get-ChromeMediaFallback
+            }
             if ($null -ne $spFb) {
                 $isAvailable = $true
                 $status = 'Playing'
@@ -1032,6 +1262,7 @@ function Emit-SmtcState([bool]$Force = $false) {
                 $props = $null
                 $playback = $null
                 $timeline = $null
+                $fromWinRt = $false
             }
         }
 
@@ -1056,6 +1287,17 @@ function Emit-SmtcState([bool]$Force = $false) {
                     duration = 0
                     sourceApp = $sourceApp
                     sourceLabel = $sourceLabel
+                    capabilities = @{
+                        canPlayPause = $false
+                        canPlay = $false
+                        canPause = $false
+                        canNext = $false
+                        canPrev = $false
+                        canSeek = $false
+                        canShuffle = $false
+                        canRepeat = $false
+                    }
+                    sessions = @()
                     artworkUrl = ''
                     thumbnail = ''
                 }
@@ -1096,11 +1338,22 @@ function Emit-SmtcState([bool]$Force = $false) {
         $repeatStr = ''
         try { if ($null -ne $playback.AutoRepeatMode) { $repeatStr = [string]$playback.AutoRepeatMode } } catch {}
         $sessionsSnap = @(Get-SmtcSessionsSnapshot)
+        if ($sessionsSnap.Count -eq 0 -and $isAvailable -and -not [string]::IsNullOrWhiteSpace($sourceApp)) {
+            $sessionsSnap = @(@{
+                id = $sourceApp
+                label = $(if ($sourceLabel) { $sourceLabel } else { Get-SmtcSourceLabel $sourceApp })
+                title = $title
+                artist = $artist
+                playing = $isPlaying
+            })
+        }
+        $caps = Get-SmtcCapabilities $playback $fromWinRt
+        $capSig = "$($caps.canPlayPause)|$($caps.canNext)|$($caps.canPrev)|$($caps.canSeek)|$($caps.canShuffle)|$($caps.canRepeat)"
         $sessSig = ($sessionsSnap | ForEach-Object { "$($_.id):$($_.playing):$($_.title)" }) -join ';'
         $fp = if ($isPlaying) {
-            "$isAvailable|$status|$artKey|$durRound|$shuffleVal|$repeatStr|$sessSig|$([math]::Floor($posRound))"
+            "$isAvailable|$status|$artKey|$durRound|$shuffleVal|$repeatStr|$capSig|$($script:PreferredSmtcAppId)|$sessSig|$([math]::Floor($posRound))"
         } else {
-            "$isAvailable|$status|$artKey|$durRound|$shuffleVal|$repeatStr|$sessSig|$posRound"
+            "$isAvailable|$status|$artKey|$durRound|$shuffleVal|$repeatStr|$capSig|$($script:PreferredSmtcAppId)|$sessSig|$posRound"
         }
         if (-not $Force -and $fp -eq $script:LastSmtcFingerprint -and (-not $hasThumb -or -not [string]::IsNullOrEmpty($script:LastArtworkUrl))) {
             return
@@ -1167,6 +1420,7 @@ function Emit-SmtcState([bool]$Force = $false) {
             sourceLabel = $sourceLabel
             shuffleActive = $shuffleVal
             repeatMode = $repeatStr
+            capabilities = $caps
             sessions = $sessionsSnap
             artworkUrl = $script:LastArtworkUrl
             thumbnail = $script:LastArtworkUrl
@@ -1886,10 +2140,20 @@ function Get-AudioOutputsInfo {
 }
 
 $script:LastAudioKey = ''
+$script:LastValidVol = -1
 
 function Emit-AudioState([bool]$Force = $false) {
     try {
         $vol = [AenzoriaAudio.AudioController]::GetVolume()
+        if ($vol -lt 0 -or $vol -gt 100) {
+            if ($script:LastValidVol -ge 0) {
+                $vol = $script:LastValidVol
+            } else {
+                return
+            }
+        } else {
+            $script:LastValidVol = $vol
+        }
         $muted = [AenzoriaAudio.AudioController]::GetMute()
         $outInfo = Get-AudioOutputsInfo
         $audioKey = "$vol|$muted|$($outInfo.outputName)|$($outInfo.outputs.Count)"
@@ -2052,12 +2316,10 @@ function Emit-ChromeContextIfChanged([bool]$force = $false) {
     }
 }
 
-$script:LastMouseButtonsMask = 0
-
 function Emit-MouseClickIfPressed {
     try {
         $mask = [AenzoriaAudio.WindowContextHelper]::GetMouseButtonsMask()
-        if ($mask -ne 0 -and $script:LastMouseButtonsMask -eq 0) {
+        if ($mask -ne 0) {
             $ctx = Get-ChromeContext $false
             Emit-Json @{
                 type = 'mouseClick'
@@ -2066,8 +2328,58 @@ function Emit-MouseClickIfPressed {
                 fgHwnd = $ctx.fgHwnd
             }
         }
-        $script:LastMouseButtonsMask = $mask
     } catch {}
+}
+
+$script:LastNetBtKey = ''
+$script:LastNetBtPollAt = [DateTime]::UtcNow
+
+function Get-NetBtSyncKey {
+    $wOn = $false
+    $wConn = $false
+    $wSsid = ''
+    $wSig = 0
+    $bOn = $false
+    $connBt = @()
+    try {
+        $radios = Await-WinRT ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+        foreach ($r in $radios) {
+            if ($r.Kind -eq [Windows.Devices.Radios.RadioKind]::WiFi) {
+                $wOn = ($r.State -eq [Windows.Devices.Radios.RadioState]::On)
+            } elseif ($r.Kind -eq [Windows.Devices.Radios.RadioKind]::Bluetooth) {
+                $bOn = ($r.State -eq [Windows.Devices.Radios.RadioState]::On)
+            }
+        }
+    } catch {}
+    try {
+        $wQuick = Get-WifiState $false
+        $wOn = [bool]$wQuick.enabled
+        $wConn = [bool]$wQuick.connected
+        $wSsid = [string]$wQuick.ssid
+        $wSig = [int]$wQuick.signal
+    } catch {}
+    if ($bOn) {
+        try {
+            $classicSel = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelectorFromConnectionStatus([Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Connected)
+            $classicList = Await-WinRT ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($classicSel)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
+            if ($null -ne $classicList) {
+                foreach ($info in $classicList) {
+                    if ($info.Name) { $connBt += "C:$($info.Name)" }
+                }
+            }
+        } catch {}
+        try {
+            $bleSel = [Windows.Devices.Bluetooth.BluetoothLEDevice]::GetDeviceSelectorFromConnectionStatus([Windows.Devices.Bluetooth.BluetoothConnectionStatus]::Connected)
+            $bleList = Await-WinRT ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($bleSel)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
+            if ($null -ne $bleList) {
+                foreach ($info in $bleList) {
+                    if ($info.Name) { $connBt += "L:$($info.Name)" }
+                }
+            }
+        } catch {}
+    }
+    $btSig = ($connBt | Sort-Object -Unique) -join ','
+    return "$wOn|$wConn|$wSsid|$wSig|$bOn|$btSig"
 }
 
 function Emit-SystemSnapshot([bool]$includeWifiScan = $false) {
@@ -2085,6 +2397,7 @@ function Emit-SystemSnapshot([bool]$includeWifiScan = $false) {
     try { $chrome = Get-ChromeContext $true } catch {}
     $script:LastPowerKey = "$($pwr.hasBattery)|$($pwr.percent)|$($pwr.pluggedIn)|$($pwr.batterySaver)|$($pwr.remainingSec)|$($pwr.timeToFullSec)|$($pwr.powerMode)"
     $script:LastChromeKey = "$($chrome.open)|$($chrome.focused)|$($chrome.fullscreen)|$($chrome.maximized)|$($chrome.desktopFocused)|$($chrome.fgProc)|$($chrome.fgHwnd)"
+    try { $script:LastNetBtKey = Get-NetBtSyncKey } catch {}
     Emit-Json @{
         type = 'system'
         brightness = $br
@@ -2134,6 +2447,7 @@ try {
 
 $script:LastFastPowerKey = ''
 try { $script:LastFastPowerKey = [AenzoriaAudio.PowerController]::GetFastPowerSummary() } catch {}
+try { $null = [AenzoriaAudio.WindowContextHelper]::GetMouseButtonsMask() } catch {}
 
 # Initial snapshot + immediate working-set RAM trim
 Emit-TimeSync $true
@@ -2213,7 +2527,7 @@ while ($true) {
                 }
             } catch {}
         }
-        $smtcPollMs = if ($script:SmtcActiveFlag) { 500 } elseif ($script:LastSmtcFingerprint -ne 'NONE') { 750 } else { 2500 }
+        $smtcPollMs = if ($script:SmtcActiveFlag -or $script:LastSmtcFingerprint -ne 'NONE') { 400 } else { 800 }
         if (($nowStep - $script:LastFastSmtcPoll).TotalMilliseconds -ge $smtcPollMs) {
             $script:LastFastSmtcPoll = $nowStep
             if (Init-SmtcManager) {
@@ -2221,7 +2535,7 @@ while ($true) {
             }
             Emit-SmtcState $false
         }
-        # Fallback poll for physical brightness keys on laptops where WmiMonitorBrightnessEvent doesn't fire
+        # Fallback poll for physical brightness keys / Windows Quick Settings (WMI + DDC/CI)
         if ($script:BrightnessMode -eq 'wmi' -and ($nowStep - $script:LastBrightPollAt).TotalMilliseconds -ge 700) {
             $script:LastBrightPollAt = $nowStep
             try {
@@ -2230,6 +2544,15 @@ while ($true) {
                     $bCheck = Get-WmiObject -Namespace root\wmi -Class WmiMonitorBrightness -ErrorAction SilentlyContinue | Where-Object { $_.Active -ne $false } | Select-Object -First 1
                 }
                 if ($null -ne $bCheck -and [int]$bCheck.CurrentBrightness -ne $script:LastBrightnessVal) {
+                    Signal-Work 'brightness'
+                    break
+                }
+            } catch {}
+        } elseif ($script:BrightnessMode -eq 'ddc' -and ($nowStep - $script:LastBrightPollAt).TotalMilliseconds -ge 1400) {
+            $script:LastBrightPollAt = $nowStep
+            try {
+                $ddcNow = [AenzoriaAudio.MonitorController]::GetDdcBrightness()
+                if ($ddcNow -ge 0 -and [int]$ddcNow -ne $script:LastBrightnessVal) {
                     Signal-Work 'brightness'
                     break
                 }
@@ -2267,6 +2590,17 @@ while ($true) {
             $script:LastFastPowerKey = [AenzoriaAudio.PowerController]::GetFastPowerSummary()
             $script:LastPowerPollAt = $nowUtcLoop
             Emit-PowerState $false
+        } catch {}
+    }
+
+    if (($nowUtcLoop - $script:LastNetBtPollAt).TotalMilliseconds -ge 2500) {
+        $script:LastNetBtPollAt = $nowUtcLoop
+        try {
+            $nextNetBtKey = Get-NetBtSyncKey
+            if ($nextNetBtKey -ne $script:LastNetBtKey) {
+                $script:LastNetBtKey = $nextNetBtKey
+                Emit-SystemSnapshot $false
+            }
         } catch {}
     }
 
@@ -2321,130 +2655,146 @@ while ($true) {
                     $sub = [string]$req.action
                     if ($sub -eq 'selectSession') {
                         $script:PreferredSmtcAppId = [string]$req.value
+                        $script:LastSmtcFingerprint = ''
                         $script:LastArtworkKey = ''
                         $script:LastArtworkUrl = ''
+                        if (Init-SmtcManager) {
+                            Attach-SmtcSessionEvents $false
+                        }
                     } elseif ($sub -ne 'refresh') {
                         $null = Init-SmtcManager
                         $s = if ($null -ne $script:SmtcManager) { Get-BestSmtcSession } else { $null }
-                        $handled = $false
-                        $needMediaKeyFallback = $false
-                        $beforeStatus = ''
-                        $beforeTitle = ''
-                        $beforePosSec = 0.0
-                        if ($null -ne $s) {
-                            try { $beforeStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus } catch {}
-                            try {
-                                $pBefore = Await-WinRT ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-                                if ($null -ne $pBefore) { $beforeTitle = [string]$pBefore.Title }
-                            } catch {}
-                            try {
-                                $tBefore = $s.GetTimelineProperties()
-                                if ($null -ne $tBefore) { $beforePosSec = [double]$tBefore.Position.TotalSeconds }
-                            } catch {}
+                        $allSessions = if ($null -ne $script:SmtcManager) { $script:SmtcManager.GetSessions() } else { $null }
+                        $multiSessions = ($null -ne $allSessions -and $allSessions.Count -gt 1)
+                        $targetId = if ($null -ne $s) { [string]$s.SourceAppUserModelId } elseif ($script:PreferredSmtcAppId) { [string]$script:PreferredSmtcAppId } else { '' }
+                        $procHint = if ($targetId -match 'spotify') { 'spotify' } elseif ($targetId -match 'chrome') { 'chrome' } elseif ($targetId -match 'edge|msedge') { 'msedge' } elseif ($targetId -match 'vlc') { 'vlc' } elseif ($targetId -match 'firefox') { 'firefox' } elseif ($targetId -match 'brave') { 'brave' } else { '' }
+                        $spFallback = Get-SpotifyProcessMediaFallback
+                        if (-not $procHint -and $null -ne $spFallback) { $procHint = 'spotify' }
 
+                        $beforeStatus = if ($null -ne $s) { try { [string]($s.GetPlaybackInfo()).PlaybackStatus } catch { '' } } else { '' }
+                        $beforeTitle = if ($null -ne $s) {
                             try {
-                                if ($sub -eq 'playPause') {
-                                    $handled = [bool](Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool]))
-                                    Start-Sleep -Milliseconds 120
-                                    $afterStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus
-                                    if (-not $handled -or ($beforeStatus -and $afterStatus -eq $beforeStatus)) {
-                                        $needMediaKeyFallback = $true
+                                $bp = Await-WinRT ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+                                if ($null -ne $bp) { [string]$bp.Title } else { '' }
+                            } catch { '' }
+                        } else { '' }
+                        $beforePosS = if ($null -ne $s) { try { [double]($s.GetTimelineProperties()).Position.TotalSeconds } catch { 0 } } else { 0 }
+
+                        $verifyTransition = {
+                            param([string]$kind, [string]$prevSt, [string]$prevTi, [double]$prevP)
+                            if ($null -eq $s) { return $false }
+                            try {
+                                $stNow = [string]($s.GetPlaybackInfo()).PlaybackStatus
+                                if ($kind -eq 'play') { return ($stNow -eq 'Playing') }
+                                if ($kind -eq 'pause') { return ($stNow -ne 'Playing') }
+                                if ($kind -eq 'playPause') { return ($stNow -ne $prevSt) }
+                                if ($kind -eq 'next' -or $kind -eq 'prev') {
+                                    $np = Await-WinRT ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+                                    $tiNow = if ($null -ne $np) { [string]$np.Title } else { '' }
+                                    if ($tiNow -and $tiNow -ne $prevTi) { return $true }
+                                    if ($kind -eq 'prev') {
+                                        $pNow = try { [double]($s.GetTimelineProperties()).Position.TotalSeconds } catch { $prevP }
+                                        if ($prevP -gt 2 -and $pNow -lt ($prevP - 1.5)) { return $true }
                                     }
-                                } elseif ($sub -eq 'play') {
-                                    if ($beforeStatus -eq 'Playing') {
-                                        $handled = $true
-                                    } else {
-                                        $handled = [bool](Await-WinRT ($s.TryPlayAsync()) ([bool]))
-                                        Start-Sleep -Milliseconds 120
-                                        $afterStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus
-                                        if ($afterStatus -ne 'Playing') {
-                                            $handled = [bool](Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool]))
-                                            Start-Sleep -Milliseconds 120
-                                            $afterStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus
-                                        }
-                                        if ($afterStatus -ne 'Playing') {
-                                            $needMediaKeyFallback = $true
-                                        } else {
-                                            $handled = $true
-                                        }
-                                    }
-                                } elseif ($sub -eq 'pause') {
-                                    if ($beforeStatus -ne 'Playing') {
-                                        $handled = $true
-                                    } else {
-                                        $handled = [bool](Await-WinRT ($s.TryPauseAsync()) ([bool]))
-                                        Start-Sleep -Milliseconds 120
-                                        $afterStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus
-                                        if ($afterStatus -eq 'Playing') {
-                                            $handled = [bool](Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool]))
-                                            Start-Sleep -Milliseconds 120
-                                            $afterStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus
-                                        }
-                                        if ($afterStatus -eq 'Playing') {
-                                            $needMediaKeyFallback = $true
-                                        } else {
-                                            $handled = $true
-                                        }
-                                    }
-                                } elseif ($sub -eq 'next') {
-                                    $handled = [bool](Await-WinRT ($s.TrySkipNextAsync()) ([bool]))
-                                    Start-Sleep -Milliseconds 130
-                                    $afterTitle = $beforeTitle
-                                    try {
-                                        $pAfter = Await-WinRT ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-                                        if ($null -ne $pAfter) { $afterTitle = [string]$pAfter.Title }
-                                    } catch {}
-                                    if (-not $handled -or ($beforeTitle -and $afterTitle -eq $beforeTitle)) {
-                                        $needMediaKeyFallback = $true
-                                    }
-                                } elseif ($sub -eq 'prev') {
-                                    $handled = [bool](Await-WinRT ($s.TrySkipPreviousAsync()) ([bool]))
-                                    Start-Sleep -Milliseconds 130
-                                    $afterTitle = $beforeTitle
-                                    $afterPosSec = $beforePosSec
-                                    try {
-                                        $pAfter = Await-WinRT ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-                                        if ($null -ne $pAfter) { $afterTitle = [string]$pAfter.Title }
-                                        $tAfter = $s.GetTimelineProperties()
-                                        if ($null -ne $tAfter) { $afterPosSec = [double]$tAfter.Position.TotalSeconds }
-                                    } catch {}
-                                    if (-not $handled -or ($beforeTitle -and $afterTitle -eq $beforeTitle -and $beforePosSec -gt 3 -and $afterPosSec -ge ($beforePosSec - 1))) {
-                                        $needMediaKeyFallback = $true
-                                    }
-                                } elseif ($sub -eq 'seek') {
-                                    $timelineNow = $s.GetTimelineProperties()
-                                    $startTicks = [int64]$timelineNow.StartTime.Ticks
-                                    $endTicks = [int64]$timelineNow.EndTime.Ticks
-                                    $baseSec = if ($timelineNow.StartTime.TotalSeconds -gt 0) { [double]$timelineNow.StartTime.TotalSeconds } else { 0 }
-                                    $ticks = [int64](($baseSec + [math]::Max(0, [double]$req.value)) * 10000000)
-                                    if ($endTicks -gt $startTicks) {
-                                        if ($ticks -lt $startTicks) { $ticks = $startTicks }
-                                        if ($ticks -gt $endTicks) { $ticks = $endTicks }
-                                    }
-                                    $handled = [bool](Await-WinRT ($s.TryChangePlaybackPositionAsync($ticks)) ([bool]))
-                                } elseif ($sub -eq 'shuffle') {
-                                    $handled = [bool](Await-WinRT ($s.TryChangeShuffleActiveAsync([bool]$req.value)) ([bool]))
-                                } elseif ($sub -eq 'repeat') {
-                                    $mode = if ([bool]$req.value) { [Windows.Media.MediaPlaybackAutoRepeatMode]::Track } else { [Windows.Media.MediaPlaybackAutoRepeatMode]::None }
-                                    $handled = [bool](Await-WinRT ($s.TryChangeAutoRepeatModeAsync($mode)) ([bool]))
+                                    return $false
                                 }
-                            } catch {
-                                $handled = $false
-                                $needMediaKeyFallback = $true
-                            }
-                        } else {
-                            $needMediaKeyFallback = $true
+                            } catch {}
+                            return $false
                         }
-                        if ($needMediaKeyFallback -or -not $handled) {
-                            if ($sub -eq 'next') {
-                                [AenzoriaAudio.AudioController]::SendMediaKey(0xB0)
-                            } elseif ($sub -eq 'prev') {
-                                [AenzoriaAudio.AudioController]::SendMediaKey(0xB1)
-                            } elseif ($sub -eq 'playPause' -or $sub -eq 'play' -or $sub -eq 'pause') {
-                                [AenzoriaAudio.AudioController]::SendMediaKey(0xB3)
+
+                        if ($sub -eq 'playPause' -or $sub -eq 'play' -or $sub -eq 'pause') {
+                            $alreadyAtTarget = ($sub -eq 'play' -and $beforeStatus -eq 'Playing') -or ($sub -eq 'pause' -and $beforeStatus -ne 'Playing' -and $null -ne $s)
+                            if (-not $alreadyAtTarget) {
+                                $h = $false
+                                if ($null -ne $s) {
+                                    if ($sub -eq 'play') {
+                                        try { $h = [bool](Await-WinRT ($s.TryPlayAsync()) ([bool])) } catch { $h = $false }
+                                    } elseif ($sub -eq 'pause') {
+                                        try { $h = [bool](Await-WinRT ($s.TryPauseAsync()) ([bool])) } catch { $h = $false }
+                                    } else {
+                                        try { $h = [bool](Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])) } catch { $h = $false }
+                                    }
+                                    if (-not $h) {
+                                        if ($sub -eq 'playPause') {
+                                            if ($beforeStatus -eq 'Playing') {
+                                                try { $h = [bool](Await-WinRT ($s.TryPauseAsync()) ([bool])) } catch { $h = $false }
+                                            } else {
+                                                try { $h = [bool](Await-WinRT ($s.TryPlayAsync()) ([bool])) } catch { $h = $false }
+                                            }
+                                        } else {
+                                            try { $h = [bool](Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])) } catch { $h = $false }
+                                        }
+                                    }
+                                }
+                                Start-Sleep -Milliseconds 85
+                                $changed = & $verifyTransition $sub $beforeStatus $beforeTitle $beforePosS
+                                if (-not $changed -and $procHint) {
+                                    $appCmd = if ($sub -eq 'play') { 46 } elseif ($sub -eq 'pause') { 47 } else { 14 }
+                                    $sentCmd = [AenzoriaAudio.AudioController]::SendAppCommand($procHint, $appCmd)
+                                    if (-not $sentCmd -and $appCmd -ne 14) {
+                                        $sentCmd = [AenzoriaAudio.AudioController]::SendAppCommand($procHint, 14)
+                                    }
+                                    if ($sentCmd) {
+                                        Start-Sleep -Milliseconds 75
+                                        $changed = & $verifyTransition $sub $beforeStatus $beforeTitle $beforePosS
+                                    }
+                                }
+                                if (-not $changed -and (-not $multiSessions -or $null -eq $s -or $procHint -eq 'spotify')) {
+                                    [AenzoriaAudio.AudioController]::SendMediaKey(0xB3)
+                                    Start-Sleep -Milliseconds 75
+                                }
                             }
+                        } elseif ($sub -eq 'next' -or $sub -eq 'prev') {
+                            $h = $false
+                            if ($null -ne $s) {
+                                if ($sub -eq 'next') {
+                                    try { $h = [bool](Await-WinRT ($s.TrySkipNextAsync()) ([bool])) } catch { $h = $false }
+                                } else {
+                                    try { $h = [bool](Await-WinRT ($s.TrySkipPreviousAsync()) ([bool])) } catch { $h = $false }
+                                }
+                            }
+                            Start-Sleep -Milliseconds 95
+                            $changed = & $verifyTransition $sub $beforeStatus $beforeTitle $beforePosS
+                            if (-not $changed -and $procHint) {
+                                $appCmd = if ($sub -eq 'next') { 11 } else { 12 }
+                                $sentCmd = [AenzoriaAudio.AudioController]::SendAppCommand($procHint, $appCmd)
+                                if ($sentCmd) {
+                                    Start-Sleep -Milliseconds 85
+                                    $changed = & $verifyTransition $sub $beforeStatus $beforeTitle $beforePosS
+                                }
+                            }
+                            if (-not $changed -and (-not $multiSessions -or $null -eq $s -or $procHint -eq 'spotify')) {
+                                $vk = if ($sub -eq 'next') { 0xB0 } else { 0xB1 }
+                                [AenzoriaAudio.AudioController]::SendMediaKey($vk)
+                                Start-Sleep -Milliseconds 85
+                            }
+                        } elseif ($sub -eq 'seek' -and $null -ne $s) {
+                            try {
+                                $timelineNow = $s.GetTimelineProperties()
+                                $startTicks = [int64]$timelineNow.StartTime.Ticks
+                                $endTicks = [int64]$timelineNow.EndTime.Ticks
+                                $baseSec = if ($timelineNow.StartTime.TotalSeconds -gt 0) { [double]$timelineNow.StartTime.TotalSeconds } else { 0 }
+                                $ticks = [int64](($baseSec + [math]::Max(0, [double]$req.value)) * 10000000)
+                                if ($endTicks -gt $startTicks) {
+                                    if ($ticks -lt $startTicks) { $ticks = $startTicks }
+                                    if ($ticks -gt $endTicks) { $ticks = $endTicks }
+                                }
+                                $null = Await-WinRT ($s.TryChangePlaybackPositionAsync($ticks)) ([bool])
+                            } catch {}
+                        } elseif ($sub -eq 'shuffle' -and $null -ne $s) {
+                            try { $null = Await-WinRT ($s.TryChangeShuffleActiveAsync([bool]$req.value)) ([bool]) } catch {}
+                        } elseif ($sub -eq 'repeat' -and $null -ne $s) {
+                            try {
+                                $mode = if ([bool]$req.value) { [Windows.Media.MediaPlaybackAutoRepeatMode]::Track } else { [Windows.Media.MediaPlaybackAutoRepeatMode]::None }
+                                $okRep = [bool](Await-WinRT ($s.TryChangeAutoRepeatModeAsync($mode)) ([bool]))
+                                if (-not $okRep -and [bool]$req.value) {
+                                    $null = Await-WinRT ($s.TryChangeAutoRepeatModeAsync([Windows.Media.MediaPlaybackAutoRepeatMode]::List)) ([bool])
+                                }
+                            } catch {}
                         }
-                        Start-Sleep -Milliseconds 150
+                        if ($sub -eq 'seek' -or $sub -eq 'shuffle' -or $sub -eq 'repeat') {
+                            Start-Sleep -Milliseconds 90
+                        }
                     }
                     if (Init-SmtcManager) {
                         Attach-SmtcSessionEvents $false
@@ -2713,10 +3063,14 @@ while ($true) {
                                     }
                                 } catch {}
 
-                                $vol = 0
+                                $vol = if ($script:LastValidVol -ge 0) { $script:LastValidVol } else { 75 }
                                 $muted = $false
                                 try {
-                                    $vol = [AenzoriaAudio.AudioController]::GetVolume()
+                                    $readVol = [AenzoriaAudio.AudioController]::GetVolume()
+                                    if ($readVol -ge 0 -and $readVol -le 100) {
+                                        $vol = $readVol
+                                        $script:LastValidVol = $readVol
+                                    }
                                     $muted = [AenzoriaAudio.AudioController]::GetMute()
                                 } catch {}
                                 $br = Get-BrightnessState

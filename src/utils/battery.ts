@@ -52,33 +52,32 @@ export function getBatteryVisualMeta(
     hasBattery && !isFull && (power?.activelyCharging ?? (isPlugged && percent < 100))
   );
   const batterySaver = Boolean(power?.batterySaver);
-  const isLow = Boolean(hasBattery && !isPlugged && percent <= 20);
+  const isLow = Boolean(hasBattery && !isPlugged && percent < 15);
   const powerMode = power?.powerMode || (batterySaver ? 'Eficiencia energética' : 'Equilibrado');
 
   let primaryColor = '#22c55e';
   let secondaryColor = '#4ade80';
-  let glowColor = 'rgba(34, 197, 94, 0.34)';
+  let glowColor = 'rgba(34, 197, 94, 0.36)';
 
   if (!hasBattery || isFull) {
     primaryColor = '#22c55e';
     secondaryColor = '#34d399';
     glowColor = 'rgba(34, 197, 94, 0.36)';
   } else if (isCharging) {
-    // Bright emerald -> cyan pulse while charging
-    primaryColor = '#10b981';
-    secondaryColor = '#22d3ee';
-    glowColor = 'rgba(34, 211, 238, 0.45)';
-  } else if (percent <= 20) {
+    primaryColor = '#22c55e';
+    secondaryColor = '#34d399';
+    glowColor = 'rgba(34, 197, 94, 0.48)';
+  } else if (percent < 15) {
     primaryColor = '#ef4444';
     secondaryColor = '#f87171';
-    glowColor = 'rgba(239, 68, 68, 0.42)';
-  } else if (percent <= 40) {
-    primaryColor = '#f59e0b';
+    glowColor = 'rgba(239, 68, 68, 0.46)';
+  } else if (percent < 30) {
+    primaryColor = '#f97316';
     secondaryColor = '#fb923c';
-    glowColor = 'rgba(245, 158, 11, 0.38)';
+    glowColor = 'rgba(249, 115, 22, 0.42)';
   }
 
-  let statusLabel = `${percent}% · En batería`;
+  let statusLabel = `${percent}% · Con batería`;
   if (!power) {
     statusLabel = 'Detectando energía...';
   } else if (!hasBattery) {
@@ -101,13 +100,13 @@ export function getBatteryVisualMeta(
   } else if (isCharging) {
     timeLabel =
       formatBatteryEta(power.timeToFullSec, 'toFull') ||
-      'Cargando batería en corriente AC';
+      'Cargando en corriente AC';
   } else if (isPlugged) {
     timeLabel = 'Conectado a corriente';
   } else {
     timeLabel =
       formatBatteryEta(power.remainingSec, 'remaining') ||
-      'Estimando autonomía restante';
+      'Estimando tiempo restante...';
   }
 
   return {

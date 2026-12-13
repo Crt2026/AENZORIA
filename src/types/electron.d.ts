@@ -1,3 +1,14 @@
+export interface SmtcCapabilities {
+  canPlayPause: boolean;
+  canPlay?: boolean;
+  canPause?: boolean;
+  canNext: boolean;
+  canPrev: boolean;
+  canSeek: boolean;
+  canShuffle: boolean;
+  canRepeat: boolean;
+}
+
 export interface SmtcSessionSummary {
   id: string;
   label: string;
@@ -23,6 +34,7 @@ export interface SmtcMediaState {
   sourceLabel?: string;
   shuffleActive?: boolean;
   repeatMode?: string;
+  capabilities?: SmtcCapabilities;
   sessions?: SmtcSessionSummary[];
 }
 
@@ -126,6 +138,8 @@ export interface AenzoriaElectronBridge {
     options?: {
       width?: number;
       height?: number;
+      cardWidth?: number;
+      cardHeight?: number;
       stageWidth?: number;
       stageHeight?: number;
       pos?: 'Izquierda' | 'Centro' | 'Derecha';
@@ -134,9 +148,13 @@ export interface AenzoriaElectronBridge {
       offsetY?: number;
       hud?: boolean;
       pinned?: boolean;
+      hapticMenu?: boolean;
+      openMode?: 'Hover' | 'Click';
+      autoClose?: boolean;
     }
   ) => void;
   setNotchPinned?: (pinned: boolean) => void;
+  onSetExpanded?: (cb: (expanded: boolean) => void) => () => void;
   onForceCollapse?: (
     cb: (info?: { reason?: string; procName?: string }) => void
   ) => () => void;
@@ -154,6 +172,7 @@ export interface AenzoriaElectronBridge {
   setIgnoreMouseEvents: (ignore: boolean, forward?: boolean, force?: boolean) => void;
   onCursorLeft?: (cb: () => void) => () => void;
   setWindowFocusable?: (focusable: boolean, focusNow?: boolean) => void;
+  setTouchActive?: (active: boolean) => void;
   setAutoLaunch: (enabled: boolean) => Promise<boolean>;
   getAutoLaunch: () => Promise<boolean>;
   smtcControl: (
@@ -242,7 +261,7 @@ export interface AenzoriaElectronBridge {
   ) => Promise<string | null>;
   onGlobalAction: (
     cb: (action: {
-      type: 'open-chat' | 'open-ocr' | 'open-settings' | 'toggle-notch';
+      type: 'open-chat' | 'open-ocr' | 'open-settings' | 'toggle-notch' | 'expand-notch';
       section?: string;
     }) => void
   ) => () => void;
@@ -490,8 +509,15 @@ export interface SystemTelemetryPayload {
     available?: boolean;
     title: string;
     artist: string;
+    album?: string;
     coverUrl: string;
     app: string;
+    sourceApp?: string;
+    sourceLabel?: string;
+    shuffleActive?: boolean;
+    repeatMode?: string;
+    capabilities?: SmtcCapabilities;
+    sessions?: SmtcSessionSummary[];
     positionSec?: number;
     durationSec?: number;
   };

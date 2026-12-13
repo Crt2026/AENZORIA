@@ -1103,8 +1103,14 @@ export async function openSpotifyApp(uriOrUrl?: string): Promise<boolean> {
     }
   }
 
-  const opened = window.open(toOpenUrl, '_blank', 'noopener,noreferrer');
-  return Boolean(opened);
+  const a = document.createElement('a');
+  a.href = toOpenUrl;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return true;
 }
 
 export async function fetchActiveSpotifyDeviceName(): Promise<string | null> {

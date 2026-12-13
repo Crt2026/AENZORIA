@@ -59,6 +59,7 @@ import {
 import { AenzoriaMascot, resolveMascotPose } from './AenzoriaMascot';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { APP_ICON_THEMES, AppIconSquircle } from './AppIcons';
+import { IosSwitch } from './IosSwitch';
 
 export type SettingsSectionKey =
   | 'general'
@@ -913,32 +914,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
       style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       onClick={onClose}
     >
       <div
-        className="aenzoria-interactive w-full max-w-[880px] h-[600px] max-h-[90vh] rounded-2xl bg-[#0e0e14]/98 border border-white/16 shadow-2xl flex overflow-hidden"
+        className="aenzoria-interactive w-full max-w-[880px] h-[600px] max-h-[90vh] rounded-[26px] bg-gradient-to-b from-[#161822]/92 via-[#0f1018]/94 to-[#0a0b10]/96 backdrop-blur-2xl border border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_32px_72px_rgba(0,0,0,0.86)] flex overflow-hidden"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Left Sidebar: 16 Sections with macOS Sequoia 3D Glass 32x32 squircles */}
-        <aside className="w-[246px] bg-[#090a0f] border-r border-white/12 p-3 flex flex-col justify-between shrink-0">
+        {/* Left Sidebar: 16 Sections with iOS 27 / macOS Tahoe Liquid Glass */}
+        <aside className="w-[246px] bg-white/[0.03] backdrop-blur-xl border-r border-white/[0.10] p-3.5 flex flex-col justify-between shrink-0">
           <div className="flex items-center gap-2.5 px-2 py-2 mb-2">
             <img
               src="assets/aenzoria_icono.png"
               alt="AENZORIA"
-              className="w-7 h-7 rounded-lg object-contain"
+              className="w-7 h-7 rounded-lg object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.5)]"
             />
             <div>
-              <div className="text-sm font-display font-bold text-white leading-tight">
+              <div className="text-sm font-display font-bold text-white leading-tight tracking-tight">
                 AENZORIA
               </div>
-              <div className="text-[11px] text-zinc-500">Settings · v1.5.2</div>
+              <div className="text-[11px] text-white/50">Ajustes · iOS 27 Glass</div>
             </div>
           </div>
 
-          <nav className="flex-1 overflow-y-auto space-y-1 pr-1">
+          <nav className="flex-1 overflow-y-auto ios-scroll-area space-y-1 pr-1">
             {SECTIONS.map((s) => {
               const active = section === s.id;
               const theme = APP_ICON_THEMES[s.id];
@@ -950,14 +951,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   style={
                     active
                       ? {
-                          boxShadow: `0 6px 20px -8px ${theme.glowStrong}, inset 0 1px 0 rgba(255,255,255,0.16)`,
+                          boxShadow: `0 8px 22px -8px ${theme.glowStrong}, inset 0 1px 0 rgba(255,255,255,0.24)`,
                         }
                       : undefined
                   }
-                  className={`group w-full flex items-center gap-3 px-2.5 py-1.5 rounded-[13px] border text-[12.5px] font-medium transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer whitespace-nowrap ${
+                  className={`group w-full min-h-[38px] flex items-center gap-3 px-2.5 py-1.5 rounded-[14px] border text-[12.5px] font-medium transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-white/[0.11] border-white/[0.18] backdrop-blur-md text-white'
-                      : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.06] hover:border-white/[0.08] hover:backdrop-blur-sm'
+                      ? 'bg-gradient-to-b from-white/[0.16] to-white/[0.07] border-white/[0.22] backdrop-blur-md text-white'
+                      : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.06] hover:border-white/[0.10] hover:backdrop-blur-sm'
                   }`}
                 >
                   <AppIconSquircle
@@ -982,7 +983,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               e.stopPropagation();
               onClose();
             }}
-            className="mt-2 w-full py-2 rounded-xl bg-white/8 hover:bg-white/14 text-xs font-semibold text-white transition-colors cursor-pointer"
+            className="ios27-specular-btn mt-2.5 w-full min-h-[38px] py-2 rounded-full active:scale-[0.98] text-xs font-semibold text-white transition-all cursor-pointer"
           >
             Listo
           </button>
@@ -991,7 +992,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Right Content */}
         <div className="flex-1 flex flex-col min-w-0">
           <div
-            className="flex items-center justify-between px-6 py-4 border-b border-white/8"
+            className="flex items-center justify-between px-6 py-4 border-b border-white/[0.09] bg-white/[0.02]"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
             <div className="flex items-center gap-3">
@@ -1006,7 +1007,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 );
               })()}
-              <h2 className="text-base font-display font-bold text-white">
+              <h2 className="text-base font-display font-bold text-white tracking-tight">
                 {SECTIONS.find((s) => s.id === section)?.label}
               </h2>
             </div>
@@ -1018,13 +1019,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }}
               aria-label="Cerrar ajustes"
               style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              className="ios27-glass-control w-9 h-9 rounded-full flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition-all cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-6 space-y-5">
+          <div className="flex-1 overflow-y-auto ios-scroll-area p-6 space-y-5">
             {/* 1. GENERAL */}
             {section === 'general' && (
               <div className="space-y-4">
@@ -1044,6 +1045,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Row label="Notch scale">
                     <Segmented
                       options={['Auto', '85%', '100%', '115%', '130%', '150%']}
+                      labels={{ '85%': 'Normal (85%)' }}
                       value={config.notch_scale}
                       onChange={(v) => patch({ notch_scale: v as NotchScale })}
                     />
@@ -1145,13 +1147,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             : config.accent;
                         const previewScaleFactor =
                           config.notch_scale === '85%'
-                            ? 0.85
+                            ? 1
+                            : config.notch_scale === '100%'
+                            ? 1.1
                             : config.notch_scale === '115%'
-                            ? 1.12
+                            ? 1.2
                             : config.notch_scale === '130%'
-                            ? 1.24
+                            ? 1.32
                             : config.notch_scale === '150%'
-                            ? 1.36
+                            ? 1.45
                             : 1;
                         const previewOffsetPx = Math.round(
                           ((config.offset_y ?? 0) / 36) * 8 +
@@ -1259,6 +1263,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <Row label="Escala del Notch">
                         <Segmented
                           options={['Auto', '85%', '100%', '115%', '130%', '150%']}
+                          labels={{ '85%': 'Normal (85%)' }}
                           value={config.notch_scale}
                           onChange={(v) =>
                             patch({ notch_scale: v as NotchScale })
@@ -1303,7 +1308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 .catch(() => {});
                             }}
                             aria-label="Margen superior del Notch"
-                            className="w-32 h-1.5 accent-[#3b82f6] cursor-pointer"
+                            className="touch-slider w-32 h-8 accent-[#3b82f6] cursor-pointer"
                           />
                           <span className="w-11 text-right text-xs font-mono-tabular text-white">
                             {config.offset_y ?? 0} px
@@ -1858,7 +1863,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             patch({ opacity: Number(e.target.value) })
                           }
                           aria-label="Opacidad del notch"
-                          className="w-full win11-slider"
+                          className="touch-slider w-full win11-slider h-7"
                           style={
                             {
                               '--slider-accent': config.accent,
@@ -2513,7 +2518,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     iniciar sesión ni credenciales externas.
                   </p>
 
-                  <div className="flex items-center justify-between gap-3 rounded-xl bg-[#0d0f15] border border-white/8 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-3 rounded-[16px] bg-white/[0.04] border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] px-3.5 py-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span
                         className={`w-2.5 h-2.5 rounded-full shrink-0 ${
@@ -2570,7 +2575,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           setSpotifySyncing(false);
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 border border-white/10 text-xs font-medium text-white cursor-pointer disabled:opacity-50 transition-colors"
+                      className="ios27-glass-control inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-white cursor-pointer disabled:opacity-50 transition-all"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 text-[#1db954] ${
@@ -2582,7 +2587,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => openSpotifyApp('spotify:')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1db954] hover:bg-[#1ed760] text-black text-xs font-bold cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-gradient-to-b from-[#1ed760] to-[#1db954] hover:brightness-105 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_4px_14px_rgba(29,185,84,0.35)] text-black text-xs font-bold cursor-pointer transition-all"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Abrir Spotify</span>
@@ -2822,13 +2827,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           placeholder="AIzaSy..."
                           autoComplete="off"
                           spellCheck={false}
-                          className="w-full bg-[#1b1c24] border border-white/12 focus:border-violet-400/60 outline-none rounded-xl pl-3 pr-9 py-2 text-xs text-white font-mono-tabular placeholder:text-zinc-500"
+                          className="ios27-glass-input w-full outline-none rounded-full pl-3.5 pr-9 py-2 text-xs text-white font-mono-tabular placeholder:text-zinc-500"
                         />
                         <button
                           type="button"
                           onClick={() => setShowGeminiKey((v) => !v)}
                           aria-label={showGeminiKey ? 'Ocultar API Key' : 'Mostrar API Key'}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer p-0.5"
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer p-0.5"
                         >
                           {showGeminiKey ? (
                             <EyeOff className="w-3.5 h-3.5" />
@@ -2840,7 +2845,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={handlePasteGeminiKey}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-zinc-100 cursor-pointer shrink-0"
+                        className="ios27-glass-control inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium text-zinc-100 cursor-pointer shrink-0"
                       >
                         <Clipboard className="w-3.5 h-3.5" />
                         Pegar
@@ -2856,7 +2861,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         setAiModel(nextModel);
                         void persistGeminiConfig(geminiKeyInput, nextModel, false);
                       }}
-                      className="bg-[#1b1c24] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white"
+                      className="ios27-glass-input rounded-full px-3 py-1.5 text-xs text-white outline-none"
                     >
                       <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Recomendado)</option>
                       <option value="gemini-2.5-pro">gemini-2.5-pro</option>
@@ -2878,7 +2883,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <button
                           type="button"
                           onClick={handleClearGeminiKey}
-                          className="px-3 py-1.5 rounded-xl bg-white/6 hover:bg-red-500/20 border border-white/10 text-xs text-zinc-300 hover:text-red-300 cursor-pointer"
+                          className="ios27-glass-control px-3 py-1.5 rounded-full hover:bg-red-500/20 text-xs text-zinc-300 hover:text-red-300 cursor-pointer"
                         >
                           Borrar clave
                         </button>
@@ -2887,7 +2892,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         disabled={testingAiKey}
                         onClick={handleTestAndSaveGeminiKey}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7c5cff] hover:bg-[#8d70ff] disabled:opacity-60 text-xs font-semibold text-white cursor-pointer shadow-[0_6px_18px_rgba(124,92,255,0.35)]"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-b from-[#9175ff] to-[#6e4aff] hover:brightness-110 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_6px_18px_rgba(124,92,255,0.38)]"
                       >
                         {testingAiKey ? (
                           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -2901,7 +2906,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   {aiTestMsg && (
                     <div
-                      className={`rounded-xl px-3 py-2 text-xs border flex items-center gap-2 ${
+                      className={`rounded-2xl px-3 py-2 text-xs border flex items-center gap-2 ${
                         aiTestMsg.ok
                           ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
                           : 'bg-red-500/12 border-red-500/35 text-red-300'
@@ -2925,7 +2930,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(e) =>
                         patch({ tone: e.target.value as ToneKey })
                       }
-                      className="bg-[#1b1c24] border border-white/10 rounded-lg px-3 py-1.5 text-xs text-white"
+                      className="ios27-glass-input rounded-full px-3 py-1.5 text-xs text-white outline-none"
                     >
                       {(Object.keys(TONES_INFO) as ToneKey[]).map((t) => (
                         <option key={t} value={t}>
@@ -2951,7 +2956,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onChange={(e) =>
                           patch({ voice_id: e.target.value as NeuralVoiceId })
                         }
-                        className="bg-[#1b1c24] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                        className="ios27-glass-input rounded-full px-3 py-1.5 text-xs text-white outline-none"
                       >
                         {NEURAL_VOICE_OPTIONS.map((v) => (
                           <option key={v.id} value={v.id}>
@@ -2968,7 +2973,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             voice: config.voice_id || 'es-CL-CatalinaNeural',
                           }).catch(() => {});
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-[11px] text-white cursor-pointer shrink-0"
+                        className="ios27-glass-control px-3 py-1.5 rounded-full text-[11px] text-white cursor-pointer shrink-0"
                       >
                         Probar voz
                       </button>
@@ -2983,7 +2988,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={config.extra}
                       onChange={(e) => patch({ extra: e.target.value })}
                       placeholder="Ej: Respuestas breves, enfoque en programación..."
-                      className="w-full bg-[#1b1c24] border border-white/10 rounded-xl p-2.5 text-xs text-white placeholder:text-zinc-500"
+                      className="ios27-glass-input w-full rounded-2xl p-2.5 text-xs text-white placeholder:text-zinc-500 outline-none"
                     />
                   </div>
                 </Card>
@@ -3661,8 +3666,8 @@ const Card: React.FC<{ title: string; children: React.ReactNode }> = ({
   title,
   children,
 }) => (
-  <div className="rounded-2xl bg-[#151621] border border-white/12 p-4 space-y-3 shadow-sm">
-    <div className="text-xs font-semibold text-zinc-200">{title}</div>
+  <div className="ios27-glass-card rounded-[20px] p-4 space-y-3">
+    <div className="text-xs font-semibold text-white/90 tracking-tight">{title}</div>
     <div className="space-y-3">{children}</div>
   </div>
 );
@@ -3686,7 +3691,7 @@ const ToggleRow: React.FC<{
   <div className="flex items-center justify-between gap-4">
     <div className="min-w-0">
       <div className="text-xs text-zinc-200">{label}</div>
-      {sub && <div className="text-[11px] text-zinc-500">{sub}</div>}
+      {sub && <div className="text-[11px] text-zinc-400">{sub}</div>}
     </div>
     <Switch checked={checked} onChange={onChange} />
   </div>
@@ -3704,7 +3709,7 @@ const HudToggleRow: React.FC<{
       <button
         type="button"
         onClick={onTest}
-        className="px-2 py-0.5 rounded-md bg-white/6 hover:bg-white/12 text-[11px] text-zinc-300 cursor-pointer"
+        className="ios27-glass-control px-2.5 py-0.5 rounded-full text-[11px] text-white/80 hover:text-white cursor-pointer"
       >
         Probar
       </button>
@@ -3721,11 +3726,11 @@ const Stepper: React.FC<{
   max: number;
   onChange: (v: number) => void;
 }> = ({ value, unit, step, min, max, onChange }) => (
-  <div className="inline-flex items-center gap-2 bg-[#1c1d27] border border-white/10 rounded-lg px-2 py-1">
+  <div className="ios27-glass-pill inline-flex items-center gap-1 rounded-full p-1">
     <button
       type="button"
       onClick={() => onChange(Math.max(min, value - step))}
-      className="w-5 h-5 rounded bg-white/8 hover:bg-white/15 text-xs text-white cursor-pointer"
+      className="w-8 h-7 rounded-full bg-white/[0.09] hover:bg-white/[0.18] active:scale-95 text-sm font-semibold text-white cursor-pointer flex items-center justify-center transition-all"
     >
       -
     </button>
@@ -3736,7 +3741,7 @@ const Stepper: React.FC<{
     <button
       type="button"
       onClick={() => onChange(Math.min(max, value + step))}
-      className="w-5 h-5 rounded bg-white/8 hover:bg-white/15 text-xs text-white cursor-pointer"
+      className="w-8 h-7 rounded-full bg-white/[0.09] hover:bg-white/[0.18] active:scale-95 text-sm font-semibold text-white cursor-pointer flex items-center justify-center transition-all"
     >
       +
     </button>
@@ -3747,48 +3752,19 @@ const Switch: React.FC<{
   checked: boolean;
   color?: string;
   onChange: (v: boolean) => void;
-}> = ({ checked, color = '#34c759', onChange }) => {
-  const [stretching, setStretching] = useState(false);
-
-  const handleToggle = () => {
-    setStretching(true);
-    window.setTimeout(() => setStretching(false), 180);
-    onChange(!checked);
-  };
-
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={handleToggle}
-      className="w-10 h-5.5 rounded-full p-0.5 transition-colors duration-200 cursor-pointer shrink-0 active:scale-[0.94] flex items-center"
-      style={{
-        backgroundColor: checked ? color : '#44242a',
-        justifyContent: checked ? 'flex-end' : 'flex-start',
-      }}
-    >
-      <motion.span
-        layout
-        transition={{ type: 'spring', stiffness: 520, damping: 30, mass: 0.7 }}
-        animate={{
-          scaleX: stretching ? 1.28 : 1,
-          scaleY: stretching ? 0.9 : 1,
-        }}
-        className="block w-4.5 h-4.5 rounded-full bg-white shadow-sm"
-      />
-    </button>
-  );
-};
+}> = ({ checked, color = '#34c759', onChange }) => (
+  <IosSwitch checked={checked} accentColor={color} onChange={onChange} />
+);
 
 const Segmented: React.FC<{
   options: string[];
+  labels?: Record<string, string>;
   value: string;
   onChange: (val: string) => void;
-}> = ({ options, value, onChange }) => {
+}> = ({ options, labels, value, onChange }) => {
   const segId = useId();
   return (
-    <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#191a23] border border-white/6 flex-wrap relative">
+    <div className="ios27-glass-pill inline-flex items-center gap-1 p-1 rounded-full flex-wrap relative">
       {options.map((opt) => {
         const active = value === opt;
         return (
@@ -3796,8 +3772,8 @@ const Segmented: React.FC<{
             key={opt}
             type="button"
             onClick={() => onChange(opt)}
-            className={`relative px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap active:scale-[0.94] ${
-              active ? 'text-black' : 'text-zinc-400 hover:text-white'
+            className={`relative px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer whitespace-nowrap active:scale-[0.94] ${
+              active ? 'text-black font-semibold' : 'text-zinc-300 hover:text-white'
             }`}
           >
             {active && (
@@ -3809,10 +3785,10 @@ const Segmented: React.FC<{
                   damping: 32,
                   mass: 0.75,
                 }}
-                className="absolute inset-0 rounded-md bg-white shadow-sm"
+                className="absolute inset-0 rounded-full bg-gradient-to-b from-white to-white/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_8px_rgba(0,0,0,0.3)]"
               />
             )}
-            <span className="relative z-10">{opt}</span>
+            <span className="relative z-10">{labels?.[opt] ?? opt}</span>
           </button>
         );
       })}

@@ -1,4 +1,16 @@
 import React, { useId } from 'react';
+import {
+  CalendarDays,
+  CheckSquare,
+  Droplet,
+  Inbox,
+  LayoutGrid,
+  Moon,
+  Music,
+  Settings,
+  Sparkles,
+  Timer,
+} from 'lucide-react';
 import { PageId } from '../types/aenzoria';
 
 export type SettingsSectionId =
@@ -803,147 +815,47 @@ export const AppIconSquircle: React.FC<{
 };
 
 export const DOCK_ACCENT_COLORS: Record<PageId | 'settings', string> = {
-  music: '#FF3B6B',
-  pomo: '#FF9F1C',
-  water: '#38BDF8',
-  shelf: '#F59E0B',
-  tasks: '#22C55E',
-  rest: '#818CF8',
-  today: '#3B82F6',
-  status: '#2DD4BF',
-  chat: '#9D7BFF',
+  music: '#FF375F',
+  pomo: '#FF9F0A',
+  water: '#32ADE6',
+  shelf: '#BF5AF2',
+  tasks: '#30D158',
+  rest: '#5E5CE6',
+  today: '#0A84FF',
+  status: '#64D2FF',
+  chat: '#AF52DE',
   settings: '#FFFFFF',
 };
 
 export const DockGlyphSvg: React.FC<{
   id: PageId | 'settings' | 'general';
   className?: string;
-}> = ({ id, className = 'w-4 h-4' }) => {
-  const renderMinimalGlyph = () => {
-    switch (id) {
-      case 'music':
-        return (
-          <path
-            d="M9.6 5.3c0-.64.43-1.2 1.05-1.37l6.1-1.68a1.3 1.3 0 0 1 1.65 1.26v9.7c0 1.68-1.4 3.02-3.08 3.02-1.5 0-2.68-1.05-2.68-2.38 0-1.4 1.25-2.46 2.92-2.46.42 0 .82.06 1.18.18V6.3l-5.48 1.52v7.66c0 1.68-1.4 3.02-3.08 3.02-1.5 0-2.68-1.05-2.68-2.38 0-1.4 1.25-2.46 2.92-2.46.42 0 .82.06 1.18.18V5.3Z"
-            fill="currentColor"
-          />
-        );
-      case 'pomo':
-        return (
-          <>
-            <rect x="9.8" y="2.4" width="4.4" height="1.7" rx="0.85" fill="currentColor" />
-            <path
-              d="M17.2 5.3l1.3 1.25"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-            />
-            <circle
-              cx="12"
-              cy="13.1"
-              r="7.1"
-              stroke="currentColor"
-              strokeWidth="1.85"
-              fill="currentColor"
-              fillOpacity="0.16"
-            />
-            <path
-              d="M12 9.4v3.7l2.6 1.45"
-              stroke="currentColor"
-              strokeWidth="1.85"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </>
-        );
-      case 'water':
-        return (
-          <path
-            d="M12 3.1c.4 0 6 6.75 6 10.95a6 6 0 1 1-12 0C6 9.85 11.6 3.1 12 3.1Zm-2.1 8.55a.75.75 0 0 0-1.42-.48 5.2 5.2 0 0 0-.23 2.75.75.75 0 0 0 1.48-.24 3.7 3.7 0 0 1 .17-2.03Z"
-            fill="currentColor"
-            fillRule="evenodd"
-            clipRule="evenodd"
-          />
-        );
-      case 'shelf':
-        return (
-          <path
-            d="M5.7 4.4h12.6c.78 0 1.48.46 1.78 1.18l1.42 3.4v8.22a2.4 2.4 0 0 1-2.4 2.4H4.9a2.4 2.4 0 0 1-2.4-2.4V8.98l1.42-3.4A1.92 1.92 0 0 1 5.7 4.4Zm-.95 5.4v2h3.45c.43 0 .83.24 1.02.63a2.95 2.95 0 0 0 5.56 0c.19-.39.59-.63 1.02-.63h3.45v-2l-1.2-2.9a.55.55 0 0 0-.5-.34H6.45a.55.55 0 0 0-.5.34L4.75 9.8Z"
-            fill="currentColor"
-          />
-        );
-      case 'tasks':
-        return (
-          <path
-            d="M6.4 3.5h11.2A2.9 2.9 0 0 1 20.5 6.4v11.2a2.9 2.9 0 0 1-2.9 2.9H6.4a2.9 2.9 0 0 1-2.9-2.9V6.4a2.9 2.9 0 0 1 2.9-2.9Zm9.88 5.52a.95.95 0 0 0-1.36-.04l-4.18 4.35-1.7-1.72a.95.95 0 1 0-1.36 1.34l2.4 2.42a.95.95 0 0 0 1.36-.01l4.86-5.04a.95.95 0 0 0-.02-1.3Z"
-            fill="currentColor"
-            fillRule="evenodd"
-            clipRule="evenodd"
-          />
-        );
-      case 'rest':
-        return (
-          <>
-            <path
-              d="M13.5 3.8a7.6 7.6 0 1 0 6.5 11.45 6.15 6.15 0 0 1-6.5-11.45Z"
-              fill="currentColor"
-            />
-            <path
-              d="M17.5 5l.42 1.15 1.15.42-1.15.42-.42 1.15-.42-1.15-1.15-.42 1.15-.42.42-1.15Z"
-              fill="currentColor"
-            />
-          </>
-        );
-      case 'today':
-        return (
-          <path
-            d="M7.5 2.7a.85.85 0 0 1 .85.85v1.05h7.3V3.55a.85.85 0 1 1 1.7 0V4.6h.85a2.6 2.6 0 0 1 2.6 2.6v10.6a2.6 2.6 0 0 1-2.6 2.6H5.8a2.6 2.6 0 0 1-2.6-2.6V7.2a2.6 2.6 0 0 1 2.6-2.6h.85V3.55a.85.85 0 0 1 .85-.85Zm-2.6 6.8v8.3c0 .5.4.9.9.9h12.4c.5 0 .9-.4.9-.9V9.5H4.9Zm2.3 2.5h3v2.3h-3V12Z"
-            fill="currentColor"
-            fillRule="evenodd"
-            clipRule="evenodd"
-          />
-        );
-      case 'status':
-        return (
-          <>
-            <rect x="3.5" y="3.5" width="7.4" height="9.2" rx="2.1" fill="currentColor" />
-            <rect x="13.1" y="3.5" width="7.4" height="5.4" rx="1.9" fill="currentColor" fillOpacity="0.82" />
-            <rect x="3.5" y="14.9" width="7.4" height="5.6" rx="1.9" fill="currentColor" fillOpacity="0.82" />
-            <rect x="13.1" y="11.1" width="7.4" height="9.4" rx="2.1" fill="currentColor" />
-          </>
-        );
-      case 'chat':
-        return (
-          <>
-            <path
-              d="M11 3.3c.33 0 .62.21.72.53l1.08 3.74c.14.47.51.84.98.98l3.74 1.08a.75.75 0 0 1 0 1.44l-3.74 1.08a1.5 1.5 0 0 0-.98.98l-1.08 3.74a.75.75 0 0 1-1.44 0l-1.08-3.74a1.5 1.5 0 0 0-.98-.98l-3.74-1.08a.75.75 0 0 1 0-1.44l3.74-1.08a1.5 1.5 0 0 0 .98-.98l1.08-3.74c.1-.32.39-.53.72-.53Z"
-              fill="currentColor"
-            />
-            <path
-              d="M18 3.9c.18 0 .34.12.39.29l.38 1.25c.08.25.27.45.52.52l1.25.38a.4.4 0 0 1 0 .78l-1.25.38a.82.82 0 0 0-.52.52l-.38 1.25a.4.4 0 0 1-.78 0l-.38-1.25a.82.82 0 0 0-.52-.52l-1.25-.38a.4.4 0 0 1 0-.78l1.25-.38a.82.82 0 0 0 .52-.52l.38-1.25c.05-.17.21-.29.39-.29Z"
-              fill="currentColor"
-              fillOpacity="0.86"
-            />
-          </>
-        );
-      case 'settings':
-      case 'general':
-        return (
-          <path
-            d="M10.45 2.5h3.1l.52 2.08c.55.16 1.08.38 1.58.65l1.83-1.1 2.18 2.18-1.1 1.83c.27.5.49 1.03.65 1.58l2.08.52v3.1l-2.08.52c-.16.55-.38 1.08-.65 1.58l1.1 1.83-2.18 2.18-1.83-1.1c-.5.27-1.03.49-1.58.65l-.52 2.08h-3.1l-.52-2.08a6.6 6.6 0 0 1-1.58-.65l-1.83 1.1-2.18-2.18 1.1-1.83a6.6 6.6 0 0 1-.65-1.58L2.5 13.55v-3.1l2.08-.52c.16-.55.38-1.08.65-1.58l-1.1-1.83 2.18-2.18 1.83 1.1c.5-.27 1.03-.49 1.58-.65L10.45 2.5ZM12 8.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5Z"
-            fill="currentColor"
-            fillRule="evenodd"
-            clipRule="evenodd"
-          />
-        );
-    }
-  };
-
-  return (
-    <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-      {renderMinimalGlyph()}
-    </svg>
-  );
+}> = ({ id, className = 'w-[15px] h-[15px]' }) => {
+  const strokeWidth = 1.85;
+  switch (id) {
+    case 'music':
+      return <Music className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'pomo':
+      return <Timer className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'water':
+      return <Droplet className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'shelf':
+      return <Inbox className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'tasks':
+      return <CheckSquare className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'rest':
+      return <Moon className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'today':
+      return <CalendarDays className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'status':
+      return <LayoutGrid className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'chat':
+      return <Sparkles className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+    case 'settings':
+    case 'general':
+    default:
+      return <Settings className={className} strokeWidth={strokeWidth} aria-hidden="true" />;
+  }
 };
 
 export const SectionIconSvg: React.FC<{

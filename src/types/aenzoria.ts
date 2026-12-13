@@ -374,22 +374,29 @@ export interface AenzoriaConfig {
   _cleanPlayerMigrated?: boolean;
   _dock9Migrated?: boolean;
   _hoverCloseMigrated?: boolean;
+  _iosDotsDefaultMigrated?: boolean;
+  _videoLayoutMigrated?: boolean;
+  _nusaHoverMigrated?: boolean;
+  _nusaDockV2Migrated?: boolean;
+  _nusaCompact85Migrated?: boolean;
+  _nusaCleanDotsV3Migrated?: boolean;
+  _nusaDockIconsV4Migrated?: boolean;
 }
 
 export const PAGES_META: Record<
   PageId | 'settings',
   { label: string; color: string }
 > = {
-  music: { label: 'Music', color: '#FF4D6D' },
-  pomo: { label: 'Pomodoro', color: '#FF9F1C' },
-  water: { label: 'Water', color: '#38BDF8' },
-  shelf: { label: 'Shelf', color: '#A855F7' },
-  tasks: { label: 'To-do', color: '#22C55E' },
-  rest: { label: 'Descanso', color: '#818CF8' },
-  today: { label: 'Today', color: '#3B82F6' },
+  music: { label: 'Música', color: '#FF3B6B' },
+  pomo: { label: 'Temporizador', color: '#FF9F1C' },
+  water: { label: 'Agua', color: '#38BDF8' },
+  shelf: { label: 'Estante', color: '#A855F7' },
+  tasks: { label: 'Tareas', color: '#22C55E' },
+  rest: { label: 'Modo noche', color: '#818CF8' },
+  today: { label: 'Tarjetas', color: '#3B82F6' },
   status: { label: 'Widgets', color: '#2DD4BF' },
   chat: { label: 'Ask AENZORIA', color: '#7c5cff' },
-  settings: { label: 'Settings', color: '#9CA3AF' },
+  settings: { label: 'Ajustes', color: '#9CA3AF' },
 };
 
 export const TONES_INFO: Record<ToneKey, string> = {
@@ -416,9 +423,9 @@ export const DEFAULT_PAGE_IDS: PageId[] = [
   'shelf',
   'tasks',
   'rest',
-  'chat',
-  'status',
   'today',
+  'status',
+  'chat',
 ];
 
 export const DEFAULT_CONFIG: AenzoriaConfig = {
@@ -436,14 +443,14 @@ export const DEFAULT_CONFIG: AenzoriaConfig = {
   last_page: 'music',
   open_mode: 'Hover',
   auto_close: true,
-  close_ms: 300,
+  close_ms: 220,
   hotkey: true,
   hotkey_seq: 'Ctrl+Alt+Space',
   style: 'Classic',
   surface_theme: 'obsidian',
   corner_roundness: 'normal',
   notch_glow_border: true,
-  notch_shadow: true,
+  notch_shadow: false,
   glass: false,
   glass_tint: 0,
   anim_speed: 'Normal',
@@ -473,7 +480,7 @@ export const DEFAULT_CONFIG: AenzoriaConfig = {
   hud_wifi: true,
   hud_bluetooth: true,
   pos: 'Centro',
-  notch_scale: '100%',
+  notch_scale: '85%',
   offset_y: 0,
   visibility_mode: 'maximized_safe',
   opacity: 100,

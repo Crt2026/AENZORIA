@@ -1228,6 +1228,7 @@ async function startServer() {
     archive.pipe(pass);
 
     const rootFiles = [
+      'README.md',
       'package.json',
       'tsconfig.json',
       'vite.config.ts',

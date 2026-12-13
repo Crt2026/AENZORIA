@@ -2,7 +2,10 @@
 <html lang="es" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
     <title>AENZORIA</title>
     <meta
       name="description"
@@ -19,17 +22,20 @@
     <script>
       if (
         typeof window !== 'undefined' &&
-        (window.aenzoriaElectron || /Electron/i.test(navigator.userAgent || ''))
+        (window.electronAPI || window.aenzoriaElectron || /Electron/i.test(navigator.userAgent || ''))
       ) {
         document.documentElement.classList.add('aenzoria-electron');
       }
     </script>
     <style>
-      html.aenzoria-electron,
-      html.aenzoria-electron body,
-      html.aenzoria-electron #root {
+      html,
+      body,
+      #root {
         background: transparent !important;
         background-color: transparent !important;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
       }
     </style>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -39,7 +45,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="text-zinc-100 antialiased selection:bg-[#7c5cff]/30 selection:text-white">
+  <body class="bg-transparent text-zinc-100 antialiased selection:bg-[#7c5cff]/30 selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

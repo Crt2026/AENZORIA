@@ -70,6 +70,7 @@ if not exist "node_modules\firebase\auth\dist\esm\index.esm.js" set "NEED_NPM_IN
 if not exist "node_modules\@firebase\auth\dist\esm\index.js" set "NEED_NPM_INSTALL=1"
 if not exist "node_modules\@firebase\app\package.json" set "NEED_NPM_INSTALL=1"
 if not exist "node_modules\@google\genai\package.json" set "NEED_NPM_INSTALL=1"
+if not exist "node_modules\msedge-tts\package.json" set "NEED_NPM_INSTALL=1"
 
 if "%NEED_NPM_INSTALL%"=="1" (
   if not exist "node_modules\@firebase\auth\dist\esm\index.js" (

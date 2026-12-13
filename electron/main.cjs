@@ -522,6 +522,8 @@ const desktopArtworkCache = new Map();
 const desktopLyricsCache = new Map();
 let lastBridgeSmtcAt = 0;
 let lastSmtcSnapshot = null;
+let smtcEmitSeq = 0;
+let preferredSmtcAppId = '';
 let directSmtcPollInFlight = false;
 let lastBridgeAudioAt = 0;
 let lastAudioSnapshot = null;
@@ -533,12 +535,46 @@ let lastPowerAcOverrideAt = 0;
 let directHardwareTimer = null;
 let telemetryTimer = null;
 let unifiedTelemetryPollInFlight = false;
+const CLOSED_HIT_WIDTH = 180;
+const CLOSED_HIT_HEIGHT = 30;
+const OPEN_HIT_WIDTH = 410;
+const OPEN_HIT_HEIGHT = 205;
+const HOVER_OPEN_DWELL_MS = 140;
+const HOVER_CLOSE_DELAY_MS = 220;
+const OPEN_SAFETY_MARGIN_PX = 18;
+const HIT_TEST_INTERVAL_MS = 60;
+
 let lastNotchMode = 'compact';
-let lastNotchOptions = { width: 240, height: 42 };
+let lastCompactOptions = {
+  width: 200,
+  height: CLOSED_HIT_HEIGHT,
+  cardWidth: CLOSED_HIT_WIDTH,
+  cardHeight: CLOSED_HIT_HEIGHT,
+  pos: 'Centro',
+  style: 'Classic',
+  offsetY: 0,
+  openMode: 'Hover',
+  autoClose: true,
+};
+let lastExpandedOptions = {
+  width: OPEN_HIT_WIDTH,
+  height: OPEN_HIT_HEIGHT,
+  cardWidth: OPEN_HIT_WIDTH,
+  cardHeight: OPEN_HIT_HEIGHT,
+  pos: 'Centro',
+  style: 'Classic',
+  offsetY: 0,
+  openMode: 'Hover',
+  autoClose: true,
+};
+let lastNotchOptions = { ...lastCompactOptions };
 let isNotchExpanded = false;
 let isNotchPinned = false;
+let isRendererInputFocused = false;
 let forceCollapseBoundsTimer = null;
+let collapsingUntilMs = 0;
 let suppressNextBlurCollapseUntil = 0;
+let suppressAutoExpandUntilMs = 0;
 let lastForegroundHwnd = '';
 let lastForegroundProc = '';
 let prevChromeFocused = false;
@@ -550,54 +586,195 @@ let lastTimeConfig = null;
 let lastIgnoreMouse = true;
 let lastIgnoreForward = true;
 let lastWindowFocusable = false;
-let hoverGuardTimer = null;
-let expandedCursorWatchTimer = null;
+let nusaHitTestTimer = null;
+let hitEnterSinceMs = 0;
+let hitOutsideSinceMs = 0;
 let expandedAtMs = 0;
-let expandedCursorSeenInside = false;
+let touchActiveUntil = 0;
 const activeLoopbackServers = new Map();
 
-function stopExpandedCursorWatch() {
-  if (expandedCursorWatchTimer) {
-    clearInterval(expandedCursorWatchTimer);
-    expandedCursorWatchTimer = null;
-  }
+function isTouchActive() {
+  return Date.now() < touchActiveUntil;
 }
 
-function startExpandedCursorWatch() {
-  if (expandedCursorWatchTimer || !isNotchExpanded || isNotchPinned || lastNotchMode === 'overlay') {
+function isWindowsTouchKeyboardProc(procName = '') {
+  const p = String(procName || '').toLowerCase();
+  return (
+    p.includes('textinputhost') ||
+    p.includes('tabtip') ||
+    p.includes('ctfmon') ||
+    p.includes('touchkeyboard')
+  );
+}
+
+function shouldAllowCompactDirectTouch() {
+  return false;
+}
+
+function applyIgnoreMouse(ignore, forward = true, force = false) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const nextIgnore = Boolean(ignore);
+  const nextForward = Boolean(forward);
+  if (
+    !force &&
+    nextIgnore === lastIgnoreMouse &&
+    (!nextIgnore || nextForward === lastIgnoreForward)
+  ) {
     return;
   }
-  expandedAtMs = Date.now();
-  expandedCursorSeenInside = isCursorInsideNotchCard(18);
-  expandedCursorWatchTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed() || !isNotchExpanded || isNotchPinned || lastNotchMode === 'overlay') {
-      stopExpandedCursorWatch();
-      return;
+  lastIgnoreMouse = nextIgnore;
+  lastIgnoreForward = nextForward;
+  try {
+    if (nextIgnore) {
+      mainWindow.setIgnoreMouseEvents(true, { forward: nextForward });
+    } else {
+      mainWindow.setIgnoreMouseEvents(false);
     }
-    try {
-      const inside = isCursorInsideNotchCard(18);
-      if (inside) {
-        expandedCursorSeenInside = true;
-        return;
-      }
-      const elapsed = Date.now() - expandedAtMs;
-      if (elapsed < 480) {
-        return;
-      }
-      const unfocusedGraceExpired = !mainWindow.isFocused() && elapsed > 480;
-      if (expandedCursorSeenInside || unfocusedGraceExpired || elapsed > 650) {
-        collapseNotchFromExternalTrigger('cursor-outside', lastForegroundProc || 'cursor');
-      }
-    } catch {
-      stopExpandedCursorWatch();
-    }
-  }, 80);
+  } catch {
+    // ignore
+  }
 }
 
-function collapseNotchFromExternalTrigger(reason = 'blur', procName = '') {
+function getNotchHitRect(forExpanded = isNotchExpanded) {
+  const opts = forExpanded ? lastExpandedOptions : lastCompactOptions;
+  const display = getTargetDisplay(opts?.monitor ?? lastNotchOptions?.monitor ?? 0);
+  const workArea = display.workArea;
+
+  if (!forExpanded && lastNotchOptions?.hapticMenu && mainWindow && !mainWindow.isDestroyed()) {
+    return mainWindow.getBounds();
+  }
+
+  const isClassicAttached =
+    (opts?.style || lastNotchOptions?.style || 'Classic') === 'Classic' &&
+    (Number(opts?.offsetY ?? lastNotchOptions?.offsetY) || 0) === 0;
+  const earPad = isClassicAttached ? (forExpanded ? 36 : 20) : 0;
+
+  const width = forExpanded
+    ? Math.min(
+        Math.max(
+          OPEN_HIT_WIDTH,
+          Math.round(
+            Number(opts?.cardWidth) ||
+              (Number(opts?.width) ? Number(opts.width) - earPad : OPEN_HIT_WIDTH)
+          )
+        ),
+        workArea.width
+      )
+    : Math.min(
+        Math.max(
+          116,
+          Math.round(
+            Number(opts?.cardWidth) ||
+              (Number(opts?.width) ? Number(opts.width) - earPad : CLOSED_HIT_WIDTH)
+          )
+        ),
+        workArea.width
+      );
+
+  const height = forExpanded
+    ? Math.min(
+        Math.max(
+          OPEN_HIT_HEIGHT,
+          Math.round(Number(opts?.cardHeight) || Number(opts?.height) || OPEN_HIT_HEIGHT)
+        ),
+        workArea.height
+      )
+    : Math.min(
+        Math.max(
+          28,
+          Math.round(
+            !lastNotchOptions?.hud
+              ? Number(opts?.cardHeight) || Number(opts?.height) || CLOSED_HIT_HEIGHT
+              : CLOSED_HIT_HEIGHT
+          )
+        ),
+        workArea.height
+      );
+
+  const pos = opts?.pos || lastNotchOptions?.pos || 'Centro';
+  let x = workArea.x + Math.round((workArea.width - width) / 2);
+  if (pos === 'Izquierda') {
+    x = workArea.x + Math.round(earPad / 2);
+  } else if (pos === 'Derecha') {
+    x = workArea.x + workArea.width - width - Math.round(earPad / 2);
+  }
+
+  const offsetY = Math.max(
+    0,
+    Math.min(48, Math.round(Number(opts?.offsetY ?? lastNotchOptions?.offsetY) || 0))
+  );
+  const topPad = isClassicAttached
+    ? 0
+    : forExpanded
+    ? 8
+    : (opts?.style || lastNotchOptions?.style) === 'Floating'
+    ? 6
+    : 0;
+  const maxY = workArea.y + Math.max(0, workArea.height - height);
+  const y = Math.min(maxY, workArea.y + offsetY + topPad);
+
+  return { x, y, width, height };
+}
+
+function isPointInRect(pt, rect, margin = 0) {
+  if (!pt || !rect) return false;
+  const m = Math.max(0, Number(margin) || 0);
+  return (
+    pt.x >= rect.x - m &&
+    pt.x <= rect.x + rect.width + m &&
+    pt.y >= rect.y - m &&
+    pt.y <= rect.y + rect.height + m
+  );
+}
+
+function isCursorInsideNotchCard(marginPx = isNotchExpanded ? OPEN_SAFETY_MARGIN_PX : 0) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  try {
+    const pt = screen.getCursorScreenPoint();
+    const rect = getNotchHitRect(isNotchExpanded);
+    return isPointInRect(pt, rect, marginPx);
+  } catch {
+    return false;
+  }
+}
+
+function setNotchExpandedFromMain(nextExpanded, reason = 'hit-test', procName = '') {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (lastNotchMode === 'overlay') return;
-  stopExpandedCursorWatch();
+
+  if (nextExpanded) {
+    if (forceCollapseBoundsTimer) {
+      clearTimeout(forceCollapseBoundsTimer);
+      forceCollapseBoundsTimer = null;
+    }
+    const wasExpanded = isNotchExpanded;
+    isNotchExpanded = true;
+    collapsingUntilMs = 0;
+    expandedAtMs = Date.now();
+    hitEnterSinceMs = 0;
+    hitOutsideSinceMs = 0;
+    applyWindowBounds('expanded', lastExpandedOptions);
+    applyIgnoreMouse(false);
+    if (!wasExpanded) {
+      try {
+        mainWindow.webContents.send('set-expanded', true);
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+
+  if (isNotchPinned && reason !== 'manual') return;
+  const wasExpanded = isNotchExpanded || lastNotchMode === 'expanded';
+  isNotchExpanded = false;
+  collapsingUntilMs = Date.now() + 340;
+  isRendererInputFocused = false;
+  hitEnterSinceMs = 0;
+  hitOutsideSinceMs = 0;
+  suppressAutoExpandUntilMs =
+    Date.now() + (reason === 'cursor-outside' ? 280 : 650);
+
   if (lastWindowFocusable) {
     suppressNextBlurCollapseUntil = Date.now() + 300;
     lastWindowFocusable = false;
@@ -608,19 +785,12 @@ function collapseNotchFromExternalTrigger(reason = 'blur', procName = '') {
       // ignore
     }
   }
-  if (!lastIgnoreMouse) {
-    stopHoverGuard();
-    lastIgnoreMouse = true;
-    lastIgnoreForward = true;
+
+  applyIgnoreMouse(true, true, true);
+
+  if (wasExpanded) {
     try {
-      mainWindow.setIgnoreMouseEvents(true, { forward: true });
-    } catch {
-      // ignore
-    }
-  }
-  if (!isNotchPinned && (isNotchExpanded || lastNotchMode === 'expanded')) {
-    isNotchExpanded = false;
-    try {
+      mainWindow.webContents.send('set-expanded', false);
       mainWindow.webContents.send('force-collapse-notch', { reason, procName });
     } catch {
       // ignore
@@ -631,76 +801,131 @@ function collapseNotchFromExternalTrigger(reason = 'blur', procName = '') {
     forceCollapseBoundsTimer = setTimeout(() => {
       forceCollapseBoundsTimer = null;
       if (!isNotchExpanded && lastNotchMode !== 'overlay') {
-        applyWindowBounds('compact', lastNotchOptions);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          lastIgnoreMouse = true;
-          lastIgnoreForward = true;
-          mainWindow.setIgnoreMouseEvents(true, { forward: true });
-        }
+        applyWindowBounds('compact', lastCompactOptions);
+        applyIgnoreMouse(true, true, true);
       }
-    }, 170);
+    }, 300);
   }
 }
 
-function isCursorInsideNotchCard(marginPx = isNotchExpanded ? 18 : 2) {
-  if (!mainWindow || mainWindow.isDestroyed()) return false;
-  try {
-    const pt = screen.getCursorScreenPoint();
-    const b = mainWindow.getBounds();
-    const m = Math.max(0, Number(marginPx) || 0);
-    const expandedTransitionActive = isNotchExpanded && Date.now() - expandedAtMs < 420;
-    const rectLooksCompactDuringExpand =
-      isNotchExpanded &&
-      lastCardRect &&
-      lastCardRect.bottom - lastCardRect.top < 110;
-    if (lastCardRect && !expandedTransitionActive && !rectLooksCompactDuringExpand) {
-      return (
-        pt.x >= b.x + lastCardRect.left - m &&
-        pt.x <= b.x + lastCardRect.right + m &&
-        pt.y >= b.y + lastCardRect.top - m &&
-        pt.y <= b.y + lastCardRect.bottom + m
-      );
-    }
-    return (
-      pt.x >= b.x - m &&
-      pt.x <= b.x + b.width + m &&
-      pt.y >= b.y - m &&
-      pt.y <= b.y + b.height + m
-    );
-  } catch {
-    return false;
+function collapseNotchFromExternalTrigger(reason = 'blur', procName = '') {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (lastNotchMode === 'overlay') return;
+  if (isWindowsTouchKeyboardProc(procName)) return;
+  setNotchExpandedFromMain(false, reason, procName);
+}
+
+function stopNusaHitTestLoop() {
+  hitEnterSinceMs = 0;
+  hitOutsideSinceMs = 0;
+  if (nusaHitTestTimer) {
+    clearInterval(nusaHitTestTimer);
+    nusaHitTestTimer = null;
   }
 }
 
-function stopHoverGuard() {
-  if (hoverGuardTimer) {
-    clearInterval(hoverGuardTimer);
-    hoverGuardTimer = null;
-  }
-}
-
-function startHoverGuard() {
-  if (hoverGuardTimer || lastNotchMode === 'overlay' || lastIgnoreMouse) return;
-  hoverGuardTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed() || lastIgnoreMouse || lastNotchMode === 'overlay') {
-      stopHoverGuard();
+function startNusaHitTestLoop() {
+  if (nusaHitTestTimer) return;
+  nusaHitTestTimer = setInterval(() => {
+    if (isQuitting || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) {
       return;
     }
+
+    if (lastNotchMode === 'overlay') {
+      hitEnterSinceMs = 0;
+      hitOutsideSinceMs = 0;
+      applyIgnoreMouse(false);
+      return;
+    }
+
     try {
-      if (!isCursorInsideNotchCard(isNotchExpanded ? 16 : 0)) {
-        stopHoverGuard();
-        lastIgnoreMouse = true;
-        lastIgnoreForward = true;
-        if (mainWindow.isFocused()) {
-          mainWindow.blur();
+      const now = Date.now();
+      const cursor = screen.getCursorScreenPoint();
+
+      // CERRADO (isExpanded === false): Cápsula Compacta 180x30 centrada arriba (y = 0)
+      if (!isNotchExpanded) {
+        hitOutsideSinceMs = 0;
+
+        if (lastNotchOptions?.hapticMenu) {
+          const menuRect = mainWindow.getBounds();
+          const insideMenu = isPointInRect(cursor, menuRect, 4);
+          applyIgnoreMouse(!insideMenu, true);
+          return;
         }
-        mainWindow.setIgnoreMouseEvents(true, { forward: true });
-        mainWindow.webContents.send('notch:cursor-left');
+
+        const closedRect = getNotchHitRect(false);
+        const insideClosed = isPointInRect(cursor, closedRect, 0);
+        const fullscreenBlocked = Boolean(lastHardwareSnapshot?.chrome?.fullscreen);
+        const clickOnlyMode = (lastCompactOptions?.openMode || lastNotchOptions?.openMode) === 'Click';
+
+        if (insideClosed && !fullscreenBlocked) {
+          if (clickOnlyMode) {
+            hitEnterSinceMs = 0;
+            applyIgnoreMouse(false);
+            return;
+          }
+          if (now < suppressAutoExpandUntilMs) {
+            hitEnterSinceMs = 0;
+            applyIgnoreMouse(true, true);
+            return;
+          }
+          if (!hitEnterSinceMs) {
+            hitEnterSinceMs = now;
+          }
+          if (now - hitEnterSinceMs >= HOVER_OPEN_DWELL_MS) {
+            setNotchExpandedFromMain(true, 'cursor-enter');
+          } else {
+            // Mientras no supere 140 ms, mantiene click-through para no estorbar Chrome
+            applyIgnoreMouse(true, true);
+          }
+        } else {
+          hitEnterSinceMs = 0;
+          applyIgnoreMouse(true, true);
+        }
+        return;
+      }
+
+      // ABIERTO (isExpanded === true): Tarjeta Desplegada 410x205 centrada arriba (y = 0) + 18 px margen
+      hitEnterSinceMs = 0;
+      const openRect = getNotchHitRect(true);
+      const insideOpenWithMargin = isPointInRect(cursor, openRect, OPEN_SAFETY_MARGIN_PX);
+
+      if (isNotchPinned) {
+        // Fijado con Pin 📌: nunca se cierra solo, pero fuera de la tarjeta deja pasar clics
+        hitOutsideSinceMs = 0;
+        applyIgnoreMouse(!insideOpenWithMargin, true);
+        return;
+      }
+
+      if (isTouchActive() || isWindowsTouchKeyboardProc(lastForegroundProc) || isRendererInputFocused) {
+        hitOutsideSinceMs = 0;
+        if (insideOpenWithMargin) {
+          applyIgnoreMouse(false);
+        }
+        return;
+      }
+
+      if (insideOpenWithMargin) {
+        hitOutsideSinceMs = 0;
+        applyIgnoreMouse(false);
+      } else {
+        if (!hitOutsideSinceMs) {
+          hitOutsideSinceMs = now;
+        }
+        // Fuera del rectángulo abierto durante más de 220 ms -> pasa a click-through y cierra
+        applyIgnoreMouse(true, true);
+        if (
+          now - hitOutsideSinceMs >= HOVER_CLOSE_DELAY_MS &&
+          now - expandedAtMs >= 160 &&
+          (lastExpandedOptions?.autoClose ?? lastNotchOptions?.autoClose) !== false
+        ) {
+          setNotchExpandedFromMain(false, 'cursor-outside', 'cursor');
+        }
       }
     } catch {
-      stopHoverGuard();
+      // ignore transient screen cursor read errors
     }
-  }, 75);
+  }, HIT_TEST_INTERVAL_MS);
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -788,13 +1013,21 @@ function computeWindowBounds(mode, options = {}) {
   }
 
   const isExpandedMode = mode === 'expanded';
-  const topPad = options.style === 'Floating' ? 6 : 0;
+  const offsetYVal = Math.max(0, Math.min(48, Math.round(Number(options.offsetY) || 0)));
+  const isClassicAttached = (options.style || 'Classic') === 'Classic' && offsetYVal === 0;
+  const topPad = isClassicAttached ? 0 : isExpandedMode ? 8 : options.style === 'Floating' ? 6 : 0;
   const width = isExpandedMode
-    ? Math.min(Math.max(320, Math.round((options.width || 420) + 12)), workArea.width)
-    : Math.min(Math.max(120, Math.round(options.width || 240)), workArea.width);
+    ? Math.min(Math.max(320, Math.round(options.width || OPEN_HIT_WIDTH)), workArea.width)
+    : Math.min(Math.max(116, Math.round(options.width || CLOSED_HIT_WIDTH)), workArea.width);
   const height = isExpandedMode
-    ? Math.min(Math.max(180, Math.round((options.height || 226) + topPad + 10)), workArea.height)
-    : Math.min(Math.max(34, Math.round((options.height || 42) + topPad + 2)), workArea.height);
+    ? Math.min(Math.max(200, Math.round((options.height || OPEN_HIT_HEIGHT) + topPad + 2)), workArea.height)
+    : Math.min(
+        Math.max(
+          CLOSED_HIT_HEIGHT,
+          Math.round((options.height || CLOSED_HIT_HEIGHT) + topPad + (options.hud || options.hapticMenu ? 2 : 0))
+        ),
+        workArea.height
+      );
 
   const pos = options.pos || 'Centro';
   let x = workArea.x + Math.round((workArea.width - width) / 2);
@@ -851,11 +1084,16 @@ function startWindowsBridge() {
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
     {
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     }
   );
 
   bridgeProc.stdin?.setDefaultEncoding?.('utf8');
+  bridgeProc.stderr?.setEncoding?.('utf8');
+  bridgeProc.stderr?.on?.('data', (errChunk) => {
+    const msg = String(errChunk || '').trim();
+    if (msg) console.warn('[win-bridge stderr]', msg.slice(0, 400));
+  });
   bridgeProc.stdout.setEncoding('utf8');
   bridgeProc.stdout.on('data', (chunk) => {
     bridgeRestartAttempts = 0;
@@ -912,14 +1150,6 @@ function startWindowsBridge() {
             };
             const nextHwnd = String(msg.fgHwnd || '');
             const nextProc = String(msg.fgProc || '').toLowerCase();
-            const isOwnApp = nextProc === 'electron' || nextProc === 'aenzoria';
-            const switchedToExternal = Boolean(
-              nextHwnd &&
-              lastForegroundHwnd &&
-              nextHwnd !== lastForegroundHwnd &&
-              !isOwnApp
-            );
-            const switchedIntoChrome = Boolean(msg.focused && !prevChromeFocused);
             lastForegroundHwnd = nextHwnd;
             lastForegroundProc = nextProc;
             prevChromeFocused = Boolean(msg.focused);
@@ -937,17 +1167,26 @@ function startWindowsBridge() {
               },
             };
             mainWindow.webContents.send('system:hardware-update', lastHardwareSnapshot);
-            if (switchedToExternal || switchedIntoChrome) {
-              collapseNotchFromExternalTrigger('foreground-change', nextProc || (msg.focused ? 'chrome' : ''));
-            }
           } else if (msg.type === 'mouseClick') {
             if (
               lastNotchMode !== 'overlay' &&
               !isNotchPinned &&
+              !isWindowsTouchKeyboardProc(String(msg.fgProc || '')) &&
               (isNotchExpanded || lastNotchMode === 'expanded') &&
-              !isCursorInsideNotchCard()
+              Date.now() - expandedAtMs > 220 &&
+              !isCursorInsideNotchCard(2)
             ) {
               collapseNotchFromExternalTrigger('outside-click', String(msg.fgProc || ''));
+            } else if (
+              lastNotchMode === 'compact' &&
+              !isNotchExpanded &&
+              !lastNotchOptions?.hapticMenu &&
+              !lastHardwareSnapshot?.chrome?.fullscreen &&
+              Number(msg.button) === 1 &&
+              isCursorInsideNotchCard(0)
+            ) {
+              touchActiveUntil = Date.now() + 900;
+              setNotchExpandedFromMain(true, 'compact-click');
             }
           } else if (msg.type === 'power') {
             lastBridgePowerAt = Date.now();
@@ -2653,13 +2892,14 @@ function runHiddenPowerShellJson(psScript, timeoutMs = 4500) {
   return new Promise((resolve) => {
     let settled = false;
     let out = '';
+    let errOut = '';
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     let proc;
     try {
       proc = spawn(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-        { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
       );
     } catch {
       resolve(null);
@@ -2673,16 +2913,23 @@ function runHiddenPowerShellJson(psScript, timeoutMs = 4500) {
       }
     }, timeoutMs);
     proc.stdout.setEncoding('utf8');
+    proc.stderr?.setEncoding?.('utf8');
+    proc.stderr?.on?.('data', (chunk) => {
+      if (errOut.length < 1024) errOut += chunk;
+    });
     proc.stdout.on('data', (chunk) => {
       out += chunk;
       if (out.length > 1024 * 1024) {
         try { proc.kill(); } catch {}
       }
     });
-    proc.on('exit', () => {
+    proc.on('exit', (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (code !== 0 && errOut.trim()) {
+        console.warn('[ps-json stderr]', errOut.trim().slice(0, 300));
+      }
       const clean = out.replace(/^\uFEFF/, '').trim();
       if (!clean) {
         resolve(null);
@@ -2722,12 +2969,20 @@ function Wait-WinRtOp($op, $t) {
 }
 $result = $null
 try {
+    $prefId = '${String(preferredSmtcAppId || '').replace(/['\r\n]/g, '')}'
     $mgr = Wait-WinRtOp ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
     if ($null -ne $mgr) {
         $sessions = $mgr.GetSessions()
         $curr = $mgr.GetCurrentSession()
         $best = $null
-        if ($null -ne $sessions) {
+        if ($null -ne $sessions -and $prefId) {
+            foreach ($s in $sessions) {
+                if ([string]$s.SourceAppUserModelId -eq $prefId -and [string]($s.GetPlaybackInfo()).PlaybackStatus -ne 'Closed') {
+                    $best = $s; break
+                }
+            }
+        }
+        if ($null -eq $best -and $null -ne $sessions) {
             foreach ($s in $sessions) {
                 $pb = $s.GetPlaybackInfo()
                 $id = [string]$s.SourceAppUserModelId
@@ -2774,25 +3029,69 @@ try {
                         }
                     } catch {}
                 }
-                $appId = [string]$best.SourceAppUserModelId
-                $lbl = if ($appId -match 'spotify') { 'Spotify' } elseif ($appId -match 'chrome') { 'Chrome' } elseif ($appId -match 'edge') { 'Edge' } else { 'Windows' }
-                $result = @{
-                    type = 'smtc'
-                    available = $true
-                    playing = ($status -eq 'Playing')
-                    isPlaying = ($status -eq 'Playing')
-                    title = $title
-                    artist = $artist
-                    album = $album
-                    positionSec = [math]::Max(0, [math]::Round($posS, 1))
-                    durationSec = [math]::Max(0, [math]::Round($durS, 1))
-                    sourceApp = $appId
-                    sourceLabel = $lbl
-                    artworkUrl = $thumbUrl
+            $appId = [string]$best.SourceAppUserModelId
+            $lbl = if ($appId -match 'spotify') { 'Spotify' } elseif ($appId -match 'chrome') { 'Chrome' } elseif ($appId -match 'zune|wmplayer|mediaplayer') { 'Windows Media' } elseif ($appId -match 'edge') { 'Edge' } elseif ($appId -match 'vlc') { 'VLC' } else { 'Windows Media' }
+            $sessList = @()
+            if ($null -ne $sessions) {
+                foreach ($cand in $sessions) {
+                    if ($null -eq $cand) { continue }
+                    $cId = [string]$cand.SourceAppUserModelId
+                    $cPb = $cand.GetPlaybackInfo()
+                    $cSt = [string]$cPb.PlaybackStatus
+                    if ($cSt -eq 'Closed') { continue }
+                    $cProps = Wait-WinRtOp ($cand.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+                    $cTitle = if ($null -ne $cProps) { [string]$cProps.Title } else { '' }
+                    if ([string]::IsNullOrWhiteSpace($cTitle)) { continue }
+                    $cLbl = if ($cId -match 'spotify') { 'Spotify' } elseif ($cId -match 'chrome') { 'Chrome' } elseif ($cId -match 'zune|wmplayer|mediaplayer') { 'Windows Media' } elseif ($cId -match 'edge') { 'Edge' } elseif ($cId -match 'vlc') { 'VLC' } else { 'Windows Media' }
+                    $sessList += @{
+                        id = $cId
+                        label = $cLbl
+                        title = $cTitle
+                        artist = if ($null -ne $cProps) { [string]$cProps.Artist } else { '' }
+                        playing = ($cSt -eq 'Playing')
+                    }
                 }
+            }
+            $ctrlObj = if ($null -ne $pb -and $null -ne $pb.Controls) { $pb.Controls } else { $null }
+            $capsOut = if ($null -ne $ctrlObj) {
+                @{
+                    canPlayPause = ([bool]$ctrlObj.IsPlayPauseToggleEnabled -or [bool]$ctrlObj.IsPlayEnabled -or [bool]$ctrlObj.IsPauseEnabled)
+                    canPlay = ([bool]$ctrlObj.IsPlayEnabled -or [bool]$ctrlObj.IsPlayPauseToggleEnabled)
+                    canPause = ([bool]$ctrlObj.IsPauseEnabled -or [bool]$ctrlObj.IsPlayPauseToggleEnabled)
+                    canNext = [bool]$ctrlObj.IsNextEnabled
+                    canPrev = [bool]$ctrlObj.IsPreviousEnabled
+                    canSeek = [bool]$ctrlObj.IsPlaybackPositionEnabled
+                    canShuffle = [bool]$ctrlObj.IsShuffleEnabled
+                    canRepeat = [bool]$ctrlObj.IsRepeatEnabled
+                }
+            } else {
+                @{ canPlayPause = $true; canPlay = $true; canPause = $true; canNext = $true; canPrev = $true; canSeek = $false; canShuffle = $false; canRepeat = $false }
+            }
+            $shufOut = $false
+            try { if ($null -ne $pb.IsShuffleActive) { $shufOut = [bool]$pb.IsShuffleActive } } catch {}
+            $repOut = ''
+            try { if ($null -ne $pb.AutoRepeatMode) { $repOut = [string]$pb.AutoRepeatMode } } catch {}
+            $result = @{
+                type = 'smtc'
+                available = $true
+                playing = ($status -eq 'Playing')
+                isPlaying = ($status -eq 'Playing')
+                title = $title
+                artist = $artist
+                album = $album
+                positionSec = [math]::Max(0, [math]::Round($posS, 1))
+                durationSec = [math]::Max(0, [math]::Round($durS, 1))
+                sourceApp = $appId
+                sourceLabel = $lbl
+                shuffleActive = $shufOut
+                repeatMode = $repOut
+                capabilities = $capsOut
+                sessions = $sessList
+                artworkUrl = $thumbUrl
             }
         }
     }
+}
 } catch {}
 if ($null -eq $result) {
     $sp = Get-Process -Name 'Spotify' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Select-Object -First 1
@@ -2801,18 +3100,22 @@ if ($null -eq $result) {
         if ($wt -and $wt -notmatch '^(Spotify(\s+(Free|Premium))?)$') {
             $idx = $wt.IndexOf(' - ')
             if ($idx -gt 0 -and ($idx + 3) -lt $wt.Length) {
+                $spTitle = $wt.Substring($idx + 3).Trim()
+                $spArtist = $wt.Substring(0, $idx).Trim()
                 $result = @{
                     type = 'smtc'
                     available = $true
                     playing = $true
                     isPlaying = $true
-                    title = $wt.Substring($idx + 3).Trim()
-                    artist = $wt.Substring(0, $idx).Trim()
+                    title = $spTitle
+                    artist = $spArtist
                     album = ''
                     positionSec = 0
                     durationSec = 0
                     sourceApp = 'Spotify.exe'
                     sourceLabel = 'Spotify'
+                    capabilities = @{ canPlayPause = $true; canPlay = $true; canPause = $true; canNext = $true; canPrev = $true; canSeek = $false; canShuffle = $false; canRepeat = $false }
+                    sessions = @(@{ id = 'Spotify.exe'; label = 'Spotify'; title = $spTitle; artist = $spArtist; playing = $true })
                     artworkUrl = ''
                 }
             }
@@ -2820,16 +3123,18 @@ if ($null -eq $result) {
     }
 }
 if ($null -eq $result) {
-    $result = @{ type = 'smtc'; available = $false; playing = $false; isPlaying = $false; title = ''; artist = ''; album = ''; positionSec = 0; durationSec = 0; sourceApp = ''; sourceLabel = ''; artworkUrl = '' }
+    $result = @{ type = 'smtc'; available = $false; playing = $false; isPlaying = $false; title = ''; artist = ''; album = ''; positionSec = 0; durationSec = 0; sourceApp = ''; sourceLabel = ''; capabilities = @{ canPlayPause = $false; canPlay = $false; canPause = $false; canNext = $false; canPrev = $false; canSeek = $false; canShuffle = $false; canRepeat = $false }; sessions = @(); artworkUrl = '' }
 }
-$result | ConvertTo-Json -Compress
+$result | ConvertTo-Json -Compress -Depth 4
 `;
   return await runHiddenPowerShellJson(psScript, 4500);
 }
 
 async function enrichAndEmitSmtc(rawState) {
   if (!rawState || typeof rawState !== 'object' || !mainWindow || mainWindow.isDestroyed()) return;
+  const seq = ++smtcEmitSeq;
   const available = Boolean(rawState.available && rawState.title);
+  const sessions = Array.isArray(rawState.sessions) ? rawState.sessions : [];
   let state = {
     ...rawState,
     type: 'smtc',
@@ -2838,12 +3143,15 @@ async function enrichAndEmitSmtc(rawState) {
     isPlaying: Boolean(rawState.playing ?? rawState.isPlaying),
     positionSec: Number(rawState.positionSec ?? rawState.position ?? 0) || 0,
     durationSec: Number(rawState.durationSec ?? rawState.duration ?? 0) || 0,
+    capabilities: rawState.capabilities || null,
+    sessions,
     artworkUrl: String(rawState.artworkUrl || rawState.thumbnail || ''),
   };
 
   if (available && (!state.artworkUrl || state.durationSec <= 0)) {
     try {
       const meta = await lookupTrackMetadataOnline(state.title, state.artist);
+      if (seq !== smtcEmitSeq) return;
       if (meta?.artworkUrl && !state.artworkUrl) {
         state = { ...state, artworkUrl: meta.artworkUrl, thumbnail: meta.artworkUrl };
       }
@@ -2855,6 +3163,7 @@ async function enrichAndEmitSmtc(rawState) {
     }
   }
 
+  if (seq !== smtcEmitSeq) return;
   lastSmtcSnapshot = state;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('smtc:update', state);
@@ -2878,23 +3187,98 @@ async function pollDirectSmtcAndEmit() {
 async function controlWindowsMediaDirect(action, value = 0) {
   if (process.platform !== 'win32') return false;
   const safeAction = String(action || '').replace(/[^a-zA-Z]/g, '');
+  const boolVal = typeof value === 'boolean' ? value : false;
   const numVal = Number.isFinite(Number(value)) ? Number(value) : 0;
+  const prefIdSafe = String(preferredSmtcAppId || '').replace(/['\r\n]/g, '');
   const psScript = `
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 Add-Type -TypeDefinition @"
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 public static class AenzoriaDirectKey {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct INPUTUNION {
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public long p0;
+        [FieldOffset(8)] public long p1;
+        [FieldOffset(16)] public long p2;
+        [FieldOffset(24)] public long p3;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT {
+        public uint type;
+        public INPUTUNION U;
+    }
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")]
-    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
     public static void Send(byte vk) {
         byte scan = (byte)(MapVirtualKey(vk, 0) & 0xFF);
-        keybd_event(vk, scan, 1, UIntPtr.Zero);
-        System.Threading.Thread.Sleep(18);
-        keybd_event(vk, scan, 3, UIntPtr.Zero);
+        try {
+            INPUT[] inputs = new INPUT[2];
+            inputs[0].type = 1;
+            inputs[0].U.ki.wVk = vk;
+            inputs[0].U.ki.wScan = scan;
+            inputs[0].U.ki.dwFlags = 0x0001;
+            inputs[1].type = 1;
+            inputs[1].U.ki.wVk = vk;
+            inputs[1].U.ki.wScan = scan;
+            inputs[1].U.ki.dwFlags = 0x0003;
+            if (SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT))) > 0) return;
+        } catch {}
+        keybd_event(vk, scan, 0x0001, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(22);
+        keybd_event(vk, scan, 0x0003, UIntPtr.Zero);
+    }
+    public static bool SendAppCmd(string hint, int appCmd) {
+        string h = (hint ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(h)) return false;
+        IntPtr lParam = new IntPtr(appCmd << 16);
+        bool okAny = false;
+        try {
+            EnumWindows((hwnd, _) => {
+                if (!IsWindowVisible(hwnd)) return true;
+                uint pid = 0;
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0) return true;
+                Process p = null;
+                try {
+                    p = Process.GetProcessById((int)pid);
+                    string pn = (p != null && p.ProcessName != null) ? p.ProcessName.ToLowerInvariant() : "";
+                    if (!string.IsNullOrEmpty(pn) && (pn.Contains(h) || h.Contains(pn))) {
+                        IntPtr res;
+                        if (SendMessageTimeout(hwnd, 0x0319, hwnd, lParam, 0x0002, 160, out res) != IntPtr.Zero) okAny = true;
+                    }
+                } catch {
+                } finally {
+                    if (p != null) { try { p.Dispose(); } catch {} }
+                }
+                return true;
+            }, IntPtr.Zero);
+        } catch {}
+        return okAny;
     }
 }
 "@
@@ -2911,16 +3295,28 @@ function Wait-WinRtOp($op, $t) {
 }
 $sub = '${safeAction}'
 $val = ${numVal}
+$bVal = $${boolVal}
+$prefId = '${prefIdSafe}'
 $handled = $false
-$needKey = $false
+$changed = $false
+$multiSessions = $false
+$s = $null
+$targetId = $prefId
 try {
     $mgr = Wait-WinRtOp ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-    $s = $null
     if ($null -ne $mgr) {
         $sessions = $mgr.GetSessions()
         if ($null -ne $sessions) {
-            foreach ($cand in $sessions) {
-                if ([string]$cand.SourceAppUserModelId -match 'spotify' -and [string]($cand.GetPlaybackInfo()).PlaybackStatus -eq 'Playing') { $s = $cand; break }
+            $multiSessions = ($sessions.Count -gt 1)
+            if ($prefId) {
+                foreach ($cand in $sessions) {
+                    if ([string]$cand.SourceAppUserModelId -eq $prefId -and [string]($cand.GetPlaybackInfo()).PlaybackStatus -ne 'Closed') { $s = $cand; break }
+                }
+            }
+            if ($null -eq $s) {
+                foreach ($cand in $sessions) {
+                    if ([string]$cand.SourceAppUserModelId -match 'spotify' -and [string]($cand.GetPlaybackInfo()).PlaybackStatus -eq 'Playing') { $s = $cand; break }
+                }
             }
             if ($null -eq $s) {
                 foreach ($cand in $sessions) {
@@ -2931,55 +3327,73 @@ try {
         if ($null -eq $s) { $s = $mgr.GetCurrentSession() }
     }
     if ($null -ne $s) {
+        $targetId = [string]$s.SourceAppUserModelId
         $beforeStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus
-        if ($sub -eq 'playPause') {
-            $handled = [bool](Wait-WinRtOp ($s.TryTogglePlayPauseAsync()) ([bool]))
-            Start-Sleep -Milliseconds 90
-            if (-not $handled -or [string]($s.GetPlaybackInfo()).PlaybackStatus -eq $beforeStatus) { $needKey = $true }
-        } elseif ($sub -eq 'play') {
-            if ($beforeStatus -eq 'Playing') { $handled = $true }
-            else {
-                $handled = [bool](Wait-WinRtOp ($s.TryPlayAsync()) ([bool]))
-                Start-Sleep -Milliseconds 90
-                if ([string]($s.GetPlaybackInfo()).PlaybackStatus -ne 'Playing') {
+        $beforeProps = Wait-WinRtOp ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        $beforeTitle = if ($null -ne $beforeProps) { [string]$beforeProps.Title } else { '' }
+        $beforePosS = try { [double]($s.GetTimelineProperties()).Position.TotalSeconds } catch { 0 }
+        if ($sub -eq 'playPause' -or $sub -eq 'play' -or $sub -eq 'pause') {
+            $already = ($sub -eq 'play' -and $beforeStatus -eq 'Playing') -or ($sub -eq 'pause' -and $beforeStatus -ne 'Playing')
+            if ($already) {
+                $changed = $true; $handled = $true
+            } else {
+                if ($sub -eq 'play') { $handled = [bool](Wait-WinRtOp ($s.TryPlayAsync()) ([bool])) }
+                elseif ($sub -eq 'pause') { $handled = [bool](Wait-WinRtOp ($s.TryPauseAsync()) ([bool])) }
+                else { $handled = [bool](Wait-WinRtOp ($s.TryTogglePlayPauseAsync()) ([bool])) }
+                if (-not $handled) {
                     $handled = [bool](Wait-WinRtOp ($s.TryTogglePlayPauseAsync()) ([bool]))
-                    Start-Sleep -Milliseconds 90
                 }
-                if ([string]($s.GetPlaybackInfo()).PlaybackStatus -ne 'Playing') { $needKey = $true } else { $handled = $true }
+                Start-Sleep -Milliseconds 85
+                $afterStatus = [string]($s.GetPlaybackInfo()).PlaybackStatus
+                $changed = if ($sub -eq 'play') { $afterStatus -eq 'Playing' } elseif ($sub -eq 'pause') { $afterStatus -ne 'Playing' } else { $afterStatus -ne $beforeStatus }
             }
-        } elseif ($sub -eq 'pause') {
-            if ($beforeStatus -ne 'Playing') { $handled = $true }
-            else {
-                $handled = [bool](Wait-WinRtOp ($s.TryPauseAsync()) ([bool]))
-                Start-Sleep -Milliseconds 90
-                if ([string]($s.GetPlaybackInfo()).PlaybackStatus -eq 'Playing') {
-                    $handled = [bool](Wait-WinRtOp ($s.TryTogglePlayPauseAsync()) ([bool]))
-                    Start-Sleep -Milliseconds 90
-                }
-                if ([string]($s.GetPlaybackInfo()).PlaybackStatus -eq 'Playing') { $needKey = $true } else { $handled = $true }
-            }
-        } elseif ($sub -eq 'next') {
-            $handled = [bool](Wait-WinRtOp ($s.TrySkipNextAsync()) ([bool]))
-            if (-not $handled) { $needKey = $true }
-        } elseif ($sub -eq 'prev') {
-            $handled = [bool](Wait-WinRtOp ($s.TrySkipPreviousAsync()) ([bool]))
-            if (-not $handled) { $needKey = $true }
+        } elseif ($sub -eq 'next' -or $sub -eq 'prev') {
+            if ($sub -eq 'next') { $handled = [bool](Wait-WinRtOp ($s.TrySkipNextAsync()) ([bool])) }
+            else { $handled = [bool](Wait-WinRtOp ($s.TrySkipPreviousAsync()) ([bool])) }
+            Start-Sleep -Milliseconds 95
+            $afterProps = Wait-WinRtOp ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+            $afterTitle = if ($null -ne $afterProps) { [string]$afterProps.Title } else { '' }
+            $afterPosS = try { [double]($s.GetTimelineProperties()).Position.TotalSeconds } catch { $beforePosS }
+            $changed = ($afterTitle -and $afterTitle -ne $beforeTitle) -or ($sub -eq 'prev' -and $beforePosS -gt 2 -and $afterPosS -lt ($beforePosS - 1.5))
         } elseif ($sub -eq 'seek') {
             $tl = $s.GetTimelineProperties()
             $baseSec = if ($tl.StartTime.TotalSeconds -gt 0) { [double]$tl.StartTime.TotalSeconds } else { 0 }
             $ticks = [int64](($baseSec + [math]::Max(0, $val)) * 10000000)
             $handled = [bool](Wait-WinRtOp ($s.TryChangePlaybackPositionAsync($ticks)) ([bool]))
+            $changed = $handled
+        } elseif ($sub -eq 'shuffle') {
+            $handled = [bool](Wait-WinRtOp ($s.TryChangeShuffleActiveAsync($bVal)) ([bool]))
+            $changed = $handled
+        } elseif ($sub -eq 'repeat') {
+            $mode = if ($bVal) { [Windows.Media.MediaPlaybackAutoRepeatMode]::Track } else { [Windows.Media.MediaPlaybackAutoRepeatMode]::None }
+            $handled = [bool](Wait-WinRtOp ($s.TryChangeAutoRepeatModeAsync($mode)) ([bool]))
+            if (-not $handled -and $bVal) {
+                $handled = [bool](Wait-WinRtOp ($s.TryChangeAutoRepeatModeAsync([Windows.Media.MediaPlaybackAutoRepeatMode]::List)) ([bool]))
+            }
+            $changed = $handled
         }
-    } else {
-        $needKey = $true
     }
-} catch {
-    $needKey = $true
-}
-if ($needKey -or -not $handled) {
-    if ($sub -eq 'next') { [AenzoriaDirectKey]::Send(0xB0) }
-    elseif ($sub -eq 'prev') { [AenzoriaDirectKey]::Send(0xB1) }
-    elseif ($sub -eq 'playPause' -or $sub -eq 'play' -or $sub -eq 'pause') { [AenzoriaDirectKey]::Send(0xB3) }
+} catch {}
+if (-not $changed -and ($sub -eq 'playPause' -or $sub -eq 'play' -or $sub -eq 'pause' -or $sub -eq 'next' -or $sub -eq 'prev')) {
+    $procHint = if ($targetId -match 'spotify') { 'spotify' } elseif ($targetId -match 'chrome') { 'chrome' } elseif ($targetId -match 'edge|msedge') { 'msedge' } elseif ($targetId -match 'vlc') { 'vlc' } else { 'spotify' }
+    $appCmd = if ($sub -eq 'next') { 11 } elseif ($sub -eq 'prev') { 12 } elseif ($sub -eq 'play') { 46 } elseif ($sub -eq 'pause') { 47 } else { 14 }
+    $sentApp = [AenzoriaDirectKey]::SendAppCmd($procHint, $appCmd)
+    if ($sentApp -and $null -ne $s) {
+        Start-Sleep -Milliseconds 80
+        if ($sub -eq 'playPause' -or $sub -eq 'play' -or $sub -eq 'pause') {
+            $st2 = [string]($s.GetPlaybackInfo()).PlaybackStatus
+            $changed = if ($sub -eq 'play') { $st2 -eq 'Playing' } elseif ($sub -eq 'pause') { $st2 -ne 'Playing' } else { $st2 -ne $beforeStatus }
+        } else {
+            $p2 = Wait-WinRtOp ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+            $t2 = if ($null -ne $p2) { [string]$p2.Title } else { '' }
+            $changed = ($t2 -and $t2 -ne $beforeTitle)
+        }
+    }
+    if (-not $changed -and (-not $multiSessions -or $null -eq $s -or $procHint -eq 'spotify')) {
+        if ($sub -eq 'next') { [AenzoriaDirectKey]::Send(0xB0) }
+        elseif ($sub -eq 'prev') { [AenzoriaDirectKey]::Send(0xB1) }
+        else { [AenzoriaDirectKey]::Send(0xB3) }
+    }
 }
 @{ ok = $true } | ConvertTo-Json -Compress
 `;
@@ -3066,10 +3480,14 @@ public static class AenzoriaCoreAudioDirect {
         return (IAudioEndpointVolumeDirect)obj;
     }
     public static int GetVol() {
-        var ep = OpenEp();
-        if (ep == null) return 100;
-        float s; ep.GetMasterVolumeLevelScalar(out s);
-        return Math.Max(0, Math.Min(100, (int)Math.Round(s * 100.0)));
+        try {
+            var ep = OpenEp();
+            if (ep == null) return -1;
+            float s; ep.GetMasterVolumeLevelScalar(out s);
+            return Math.Max(0, Math.Min(100, (int)Math.Round(s * 100.0)));
+        } catch {
+            return -1;
+        }
     }
     public static bool GetMute() {
         var ep = OpenEp();
@@ -3148,7 +3566,7 @@ async function pollDirectAudioAndEmit(force = false) {
   directAudioPollInFlight = true;
   try {
     const res = await readWindowsAudioDirect();
-    if (!res || typeof res.volume !== 'number') return;
+    if (!res || typeof res.volume !== 'number' || res.volume < 0 || res.volume > 100) return;
     const nextVol = Math.max(0, Math.min(100, Math.round(res.volume)));
     const nextMuted = Boolean(res.muted);
     const changed =
@@ -3175,7 +3593,7 @@ async function pollDirectAudioAndEmit(force = false) {
 
 function buildUnifiedTelemetrySnapshot() {
   const power = mergePowerWithElectronMonitor(lastHardwareSnapshot?.power || null);
-  const audio = lastAudioSnapshot || { volume: 100, muted: false };
+  const audio = lastAudioSnapshot || { volume: 75, muted: false };
   const mediaSnap = lastSmtcSnapshot || {
     available: false,
     playing: false,
@@ -3216,8 +3634,15 @@ function buildUnifiedTelemetrySnapshot() {
       available: Boolean(mediaSnap.available && mediaSnap.title),
       title: String(mediaSnap.title || ''),
       artist: String(mediaSnap.artist || ''),
+      album: String(mediaSnap.album || ''),
       coverUrl: String(mediaSnap.artworkUrl || mediaSnap.thumbnail || ''),
       app: String(mediaSnap.sourceLabel || mediaSnap.sourceApp || ''),
+      sourceApp: String(mediaSnap.sourceApp || ''),
+      sourceLabel: String(mediaSnap.sourceLabel || ''),
+      shuffleActive: typeof mediaSnap.shuffleActive === 'boolean' ? mediaSnap.shuffleActive : undefined,
+      repeatMode: typeof mediaSnap.repeatMode === 'string' ? mediaSnap.repeatMode : undefined,
+      capabilities: mediaSnap.capabilities || undefined,
+      sessions: Array.isArray(mediaSnap.sessions) ? mediaSnap.sessions : [],
       positionSec: Number(mediaSnap.positionSec ?? 0) || 0,
       durationSec: Number(mediaSnap.durationSec ?? 0) || 0,
     },
@@ -3276,11 +3701,11 @@ $wifiSsid = ''
 $wifiSignal = 0
 try {
     $wlan = (netsh wlan show interfaces) -join "\`n"
-    if ($wlan -match 'State\s*:\s*connected' -or $wlan -match 'Estado\s*:\s*conectado') {
+    if ($wlan -match '(?i)(?:State|Estado)\s*:\s*(?:connected|conectado)') {
         $wifiConnected = $true
-        if ($wlan -match 'SSID\s*:\s*(.+)') { $wifiSsid = $Matches[1].Trim() }
-        if ($wlan -match '(\d+)\s*%') { $wifiSignal = [int]$Matches[1] }
-    } elseif ($wlan -match 'disconnected|desconectado') {
+        if ($wlan -match '(?m)^\s*SSID\s*:\s*(.+)$') { $wifiSsid = $Matches[1].Trim() }
+        if ($wlan -match '(?m)^\s*(?:Signal|Se[^\r\n:]*al)\s*:\s*(\d+)\s*%') { $wifiSignal = [int]$Matches[1] }
+    } elseif ($wlan -match '(?i)disconnected|desconectado') {
         $wifiConnected = $false
     }
 } catch {}
@@ -3409,7 +3834,7 @@ if (-not $mediaOut.available) {
           mainWindow.webContents.send('system:hardware-update', lastHardwareSnapshot);
         }
       }
-      if (raw.volume && typeof raw.volume.level === 'number') {
+      if (raw.volume && typeof raw.volume.level === 'number' && raw.volume.level >= 0 && raw.volume.level <= 100) {
         lastAudioSnapshot = {
           volume: Math.max(0, Math.min(100, Math.round(raw.volume.level))),
           muted: Boolean(raw.volume.muted),
@@ -3530,8 +3955,8 @@ async function lookupLyricsOnline(rawArtist, rawTitle, rawAlbum, rawDuration) {
 function createWindow() {
   const iconPath = resolveAssetPath('assets', 'aenzoria_icono.png');
   const initialBounds = computeWindowBounds('compact', {
-    width: 240,
-    height: 42,
+    width: CLOSED_HIT_WIDTH,
+    height: CLOSED_HIT_HEIGHT,
   });
 
   mainWindow = new BrowserWindow({
@@ -3543,8 +3968,6 @@ function createWindow() {
     focusable: false,
     frame: false,
     transparent: true,
-    titleBarStyle: 'hidden',
-    thickFrame: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     hasShadow: false,
@@ -3570,7 +3993,7 @@ function createWindow() {
   mainWindow.setAlwaysOnTop(true, 'screen-saver');
   mainWindow.setSkipTaskbar(true);
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  applyIgnoreMouse(true, true, true);
 
   mainWindow.on('page-title-updated', (event) => {
     event.preventDefault();
@@ -3586,29 +4009,29 @@ function createWindow() {
     mainWindow.setAlwaysOnTop(true, 'screen-saver');
     mainWindow.setSkipTaskbar(true);
     mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    startNusaHitTestLoop();
   });
 
   mainWindow.on('blur', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (lastNotchMode === 'overlay') return;
-    const insideCard = isCursorInsideNotchCard(isNotchExpanded ? 16 : 0);
-    const suppressForFocusToggle = Date.now() < suppressNextBlurCollapseUntil && insideCard;
+    if (isWindowsTouchKeyboardProc(lastForegroundProc)) return;
+    isRendererInputFocused = false;
     if (lastWindowFocusable) {
       lastWindowFocusable = false;
       mainWindow.setFocusable(false);
       mainWindow.setSkipTaskbar(true);
     }
-    if (!suppressForFocusToggle && !isNotchPinned && (isNotchExpanded || lastNotchMode === 'expanded')) {
-      collapseNotchFromExternalTrigger('blur', lastForegroundProc || 'external');
-      return;
-    }
-    if (!insideCard) {
-      stopHoverGuard();
-      if (!lastIgnoreMouse) {
-        lastIgnoreMouse = true;
-        lastIgnoreForward = true;
-        mainWindow.setIgnoreMouseEvents(true, { forward: true });
-      }
+    const cursorOutside = !isCursorInsideNotchCard(0);
+    if (
+      isNotchExpanded &&
+      !isNotchPinned &&
+      Date.now() > suppressNextBlurCollapseUntil &&
+      cursorOutside
+    ) {
+      collapseNotchFromExternalTrigger('blur', lastForegroundProc);
+    } else if (cursorOutside) {
+      applyIgnoreMouse(true, true);
     }
   });
 
@@ -3768,35 +4191,70 @@ function registerIpc() {
   ipcMain.on('notch:set-bounds', (_event, payload) => {
     if (!payload) return;
     const mode = payload.mode || lastNotchMode;
-    const modeChanged = mode !== lastNotchMode;
+    const opts = payload.options || lastNotchOptions;
+    // Prevent stale expanded bounds IPC from re-opening right after a collapse began
+    if (mode === 'expanded' && !isNotchExpanded && Date.now() < collapsingUntilMs) {
+      return;
+    }
+    const prevExpanded = isNotchExpanded;
     isNotchExpanded = mode === 'expanded';
-    if (modeChanged) {
-      lastCardRect = null;
-      if (isNotchExpanded) {
+    if (mode === 'expanded') {
+      collapsingUntilMs = 0;
+      lastExpandedOptions = { ...lastExpandedOptions, ...opts };
+      if (!prevExpanded) {
         expandedAtMs = Date.now();
+        hitEnterSinceMs = 0;
+        hitOutsideSinceMs = 0;
+      }
+    } else if (mode === 'compact') {
+      if (forceCollapseBoundsTimer) {
+        clearTimeout(forceCollapseBoundsTimer);
+        forceCollapseBoundsTimer = null;
+      }
+      if (!opts?.hud && !opts?.hapticMenu) {
+        lastCompactOptions = { ...lastCompactOptions, ...opts };
+      } else {
+        lastCompactOptions = {
+          ...lastCompactOptions,
+          pos: opts.pos || lastCompactOptions.pos,
+          style: opts.style || lastCompactOptions.style,
+          monitor: opts.monitor ?? lastCompactOptions.monitor,
+          offsetY: opts.offsetY ?? lastCompactOptions.offsetY,
+          openMode: opts.openMode || lastCompactOptions.openMode,
+          autoClose: opts.autoClose ?? lastCompactOptions.autoClose,
+        };
+      }
+      if (prevExpanded) {
+        hitEnterSinceMs = 0;
+        hitOutsideSinceMs = 0;
+        suppressAutoExpandUntilMs = Date.now() + 700;
       }
     }
-    if (typeof payload.options?.pinned === 'boolean') {
-      isNotchPinned = payload.options.pinned;
+    if (typeof opts?.pinned === 'boolean') {
+      isNotchPinned = opts.pinned;
     }
     if (isNotchExpanded && forceCollapseBoundsTimer) {
       clearTimeout(forceCollapseBoundsTimer);
       forceCollapseBoundsTimer = null;
     }
-    applyWindowBounds(mode, payload.options || lastNotchOptions);
-    if (isNotchExpanded && !isNotchPinned) {
-      startExpandedCursorWatch();
-    } else {
-      stopExpandedCursorWatch();
+    applyWindowBounds(mode, opts);
+    if (mode === 'overlay' || isNotchExpanded) {
+      applyIgnoreMouse(false);
+    } else if (!opts?.hapticMenu) {
+      applyIgnoreMouse(true, true);
     }
   });
 
   ipcMain.on('notch:set-pinned', (_event, pinned) => {
     isNotchPinned = Boolean(pinned);
-    if (isNotchPinned) {
-      stopExpandedCursorWatch();
-    } else if (isNotchExpanded && lastNotchMode !== 'overlay') {
-      startExpandedCursorWatch();
+    hitOutsideSinceMs = 0;
+    if (
+      !isNotchPinned &&
+      isNotchExpanded &&
+      lastNotchMode !== 'overlay' &&
+      !isCursorInsideNotchCard(OPEN_SAFETY_MARGIN_PX)
+    ) {
+      setNotchExpandedFromMain(false, 'unpin-outside');
     }
   });
 
@@ -3828,26 +4286,25 @@ function registerIpc() {
 
   ipcMain.on('notch:ignore-mouse-events', (_event, payload) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const ignore = Boolean(payload?.ignore);
-    const forward = payload?.forward !== false;
-    if (
-      !payload?.force &&
-      ignore === lastIgnoreMouse &&
-      (!ignore || forward === lastIgnoreForward)
-    ) {
+    if (lastNotchMode === 'overlay') {
+      applyIgnoreMouse(false);
       return;
     }
-    lastIgnoreMouse = ignore;
-    lastIgnoreForward = forward;
-    if (ignore) {
-      stopHoverGuard();
-      if (mainWindow.isFocused() && !isCursorInsideNotchCard()) {
-        mainWindow.blur();
-      }
-      mainWindow.setIgnoreMouseEvents(true, { forward });
-    } else {
-      mainWindow.setIgnoreMouseEvents(false);
-      startHoverGuard();
+    let ignore = Boolean(payload?.ignore);
+    if (ignore && (isTouchActive() || (isNotchExpanded && isCursorInsideNotchCard(OPEN_SAFETY_MARGIN_PX)))) {
+      ignore = false;
+    }
+    const forward = payload?.forward !== false;
+    if (ignore && mainWindow.isFocused() && !isCursorInsideNotchCard() && !isNotchExpanded) {
+      mainWindow.blur();
+    }
+    applyIgnoreMouse(ignore, forward, Boolean(payload?.force));
+  });
+
+  ipcMain.on('notch:touch-active', (_event, active) => {
+    touchActiveUntil = active ? Date.now() + 2500 : 0;
+    if (active && mainWindow && !mainWindow.isDestroyed()) {
+      applyIgnoreMouse(false);
     }
   });
 
@@ -3861,6 +4318,7 @@ function registerIpc() {
       typeof payload === 'object' &&
       payload !== null &&
       Boolean(payload.focusNow);
+    isRendererInputFocused = allow && isNotchExpanded;
     if (allow !== lastWindowFocusable) {
       if (!allow) {
         suppressNextBlurCollapseUntil = Date.now() + 300;
@@ -3873,6 +4331,7 @@ function registerIpc() {
       mainWindow.setSkipTaskbar(true);
     }
     if (allow && focusNow && !mainWindow.isFocused()) {
+      mainWindow.show();
       mainWindow.focus();
     }
   });
@@ -3922,6 +4381,9 @@ function registerIpc() {
         : Number.isFinite(Number(rawVal))
         ? Number(rawVal)
         : 0;
+    if (action === 'selectSession') {
+      preferredSmtcAppId = String(value || '');
+    }
     const sent = sendBridgeCommand({
       cmd: 'smtc',
       action,
@@ -3939,7 +4401,7 @@ function registerIpc() {
         }
       }, 150);
     }
-    return sent || action === 'refresh';
+    return sent || action === 'refresh' || (action === 'selectSession' && Boolean(preferredSmtcAppId));
   });
 
   ipcMain.handle('media:lookup-artwork', async (_event, payload) => {
@@ -3983,7 +4445,7 @@ function registerIpc() {
     if (payload.cmd === 'setVolume' || payload.cmd === 'toggleMute') {
       if (!sent) {
         const res = await writeWindowsAudioDirect(payload.cmd, payload.value);
-        if (res && typeof res.volume === 'number' && mainWindow && !mainWindow.isDestroyed()) {
+        if (res && typeof res.volume === 'number' && res.volume >= 0 && res.volume <= 100 && mainWindow && !mainWindow.isDestroyed()) {
           lastAudioSnapshot = {
             volume: Math.max(0, Math.min(100, Math.round(res.volume))),
             muted: Boolean(res.muted),
@@ -5408,8 +5870,7 @@ app.on('will-quit', () => {
     bridgeRestartTimer = null;
   }
   globalShortcut.unregisterAll();
-  stopHoverGuard();
-  stopExpandedCursorWatch();
+  stopNusaHitTestLoop();
   if (clipboardTimer) {
     clearInterval(clipboardTimer);
     clipboardTimer = null;

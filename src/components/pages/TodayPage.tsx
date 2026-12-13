@@ -9,7 +9,6 @@ import {
   ChevronRight,
   Mail,
   Plus,
-  Square,
 } from 'lucide-react';
 import { NotificationItem, TaskItem } from '../../types/aenzoria';
 import { CalendarEventItem, GmailSummary } from '../../services/googleWorkspace';
@@ -183,18 +182,18 @@ export const TodayPage: React.FC<TodayPageProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-2 gap-2.5 h-full px-1 py-0.5">
-      {/* Left Column: Selected-Day Agenda / Notifications */}
-      <div className="flex flex-col min-h-0 rounded-xl bg-[#11121b] border border-white/10 p-2">
+    <div className="grid grid-cols-2 gap-2 h-full px-1 py-0.5">
+      {/* Left Column: iOS 27 Liquid Glass Agenda / Notification Center */}
+      <div className="ios27-glass-card flex flex-col min-h-0 rounded-[16px] p-1.5">
         <div className="flex items-center justify-between gap-1 mb-1 shrink-0">
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-white/[0.05] border border-white/8">
+          <div className="ios27-glass-pill inline-flex items-center p-0.5 rounded-full">
             <button
               type="button"
               onClick={() => setLeftTab('agenda')}
-              className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium transition-colors cursor-pointer ${
+              className={`min-h-[22px] px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-all cursor-pointer ${
                 leftTab === 'agenda'
-                  ? 'bg-white/14 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white/[0.2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]'
+                  : 'text-white/60 hover:text-white'
               }`}
             >
               Agenda
@@ -202,16 +201,16 @@ export const TodayPage: React.FC<TodayPageProps> = ({
             <button
               type="button"
               onClick={() => setLeftTab('alerts')}
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium transition-colors cursor-pointer ${
+              className={`min-h-[22px] inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-all cursor-pointer ${
                 leftTab === 'alerts'
-                  ? 'bg-white/14 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white/[0.2] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]'
+                  : 'text-white/60 hover:text-white'
               }`}
             >
-              <Bell className="w-2.5 h-2.5 text-[#38bdf8]" />
+              <Bell className="w-2.5 h-2.5 text-[#64D2FF]" />
               <span>Avisos</span>
               {alertCount > 0 && (
-                <span className="font-mono-tabular text-[9px] text-[#38bdf8]">
+                <span className="font-mono-tabular text-[9px] text-[#64D2FF]">
                   {alertCount}
                 </span>
               )}
@@ -227,37 +226,37 @@ export const TodayPage: React.FC<TodayPageProps> = ({
                   ? 'Nuevo evento en Google Calendar'
                   : 'Nuevo recordatorio para este día'
               }
-              className={`p-1 rounded-md transition-colors cursor-pointer ${
+              className={`w-6 h-6 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                 showEventForm
-                  ? 'bg-[#2f9bff] text-white'
-                  : 'text-[#38bdf8] hover:bg-white/8 hover:text-white'
+                  ? 'bg-[#0A84FF] text-white'
+                  : 'text-[#0A84FF] hover:bg-white/10 hover:text-white'
               }`}
             >
-              <CalendarPlus className="w-3 h-3" />
+              <CalendarPlus className="w-3.5 h-3.5" />
             </button>
           ) : (
             notifications.length > 0 && (
               <button
                 type="button"
                 onClick={onClearNotifications}
-                className="inline-flex items-center gap-0.5 text-[9.5px] text-zinc-400 hover:text-white cursor-pointer"
+                className="min-h-[22px] px-1.5 inline-flex items-center gap-0.5 text-[9.5px] text-[#0A84FF] hover:text-white cursor-pointer"
               >
-                <CheckCheck className="w-2.5 h-2.5" />
+                <CheckCheck className="w-3 h-3" />
                 Limpiar
               </button>
             )
           )}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+        <div className="ios-scroll-area flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
           {leftTab === 'agenda' ? (
             <>
-              <div className="flex items-center justify-between text-[9.5px] text-zinc-400 px-0.5">
-                <span className="inline-flex items-center gap-1 font-medium text-zinc-200 truncate">
-                  <Calendar className="w-2.5 h-2.5 text-[#2f9bff] shrink-0" />
+              <div className="flex items-center justify-between text-[9.5px] text-white/55 px-0.5">
+                <span className="inline-flex items-center gap-1 font-medium text-white/85 truncate">
+                  <Calendar className="w-2.5 h-2.5 text-[#0A84FF] shrink-0" />
                   {selectedLabel}
                 </span>
-                <span className="font-mono-tabular text-zinc-500 shrink-0">
+                <span className="font-mono-tabular text-white/40 shrink-0">
                   {selectedEvents.length + selectedTasks.filter((t) => !t.d).length}
                 </span>
               </div>
@@ -269,29 +268,35 @@ export const TodayPage: React.FC<TodayPageProps> = ({
                     autoFocus
                     value={newEventTitle}
                     onChange={(e) => setNewEventTitle(e.target.value)}
+                    onFocus={(e) => {
+                      const el = e.currentTarget;
+                      window.setTimeout(() => {
+                        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                      }, 90);
+                    }}
                     placeholder="Reunión @15:30"
-                    className="flex-1 min-w-0 bg-[#1a1b26] border border-[#2f9bff]/50 rounded-md px-1.5 py-0.5 text-[10px] text-white placeholder:text-zinc-500 focus:outline-none"
+                    className="flex-1 min-w-0 min-h-[30px] bg-[#2c2c2e] border border-[#0A84FF]/60 rounded-xl px-2 py-1 text-[10.5px] text-white placeholder:text-white/35 focus:outline-none"
                   />
                   <button
                     type="submit"
                     aria-label="Guardar evento"
-                    className="p-1 rounded-md bg-[#2f9bff] text-white hover:bg-[#1e88ec] cursor-pointer shrink-0"
+                    className="w-7 h-7 rounded-full flex items-center justify-center bg-[#0A84FF] text-white hover:bg-[#3298ff] cursor-pointer shrink-0"
                   >
-                    <Plus className="w-2.5 h-2.5" />
+                    <Plus className="w-3.5 h-3.5" />
                   </button>
                 </form>
               )}
 
               {selectedEvents.length === 0 && selectedTasks.length === 0 && !showEventForm ? (
-                <div className="py-2.5 flex flex-col items-center justify-center text-center gap-1">
-                  <p className="text-[10px] text-zinc-400">
-                    {selectedDate === todayKeyStr ? 'No tasks left today' : 'Sin eventos este día'}
+                <div className="py-2.5 flex flex-col items-center justify-center text-center gap-1.5">
+                  <p className="text-[10px] text-white/45">
+                    {selectedDate === todayKeyStr ? 'Todo listo por hoy' : 'Sin eventos este día'}
                   </p>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setShowEventForm(true)}
-                      className="px-2 py-0.5 rounded-md bg-white/8 hover:bg-white/14 text-[9.5px] text-zinc-200 cursor-pointer"
+                      className="ios27-glass-control min-h-[28px] px-2.5 py-1 rounded-full text-[10px] font-medium text-white cursor-pointer"
                     >
                       + Agregar
                     </button>
@@ -299,7 +304,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
                       <button
                         type="button"
                         onClick={onConnectGoogle}
-                        className="px-2 py-0.5 rounded-md bg-[#2f9bff]/15 hover:bg-[#2f9bff]/25 text-[9.5px] text-[#38bdf8] cursor-pointer"
+                        className="min-h-[28px] px-2.5 py-1 rounded-full bg-[#0A84FF]/24 hover:bg-[#0A84FF]/34 border border-[#0A84FF]/40 text-[10px] font-medium text-[#64D2FF] cursor-pointer"
                       >
                         Google Calendar
                       </button>
@@ -313,12 +318,12 @@ export const TodayPage: React.FC<TodayPageProps> = ({
                     return (
                       <div
                         key={ev.id}
-                        className="flex items-center justify-between gap-1.5 rounded-lg bg-[#2f9bff]/10 border border-[#2f9bff]/20 px-1.5 py-1"
+                        className="flex items-center justify-between gap-1.5 rounded-xl bg-[#0A84FF]/18 border border-[#0A84FF]/32 px-2 py-1"
                       >
                         <span className="text-[10px] text-white font-medium truncate">
                           {ev.summary}
                         </span>
-                        <span className="text-[9px] font-mono-tabular text-[#38bdf8] shrink-0">
+                        <span className="text-[9px] font-mono-tabular text-[#64D2FF] shrink-0">
                           {timeStr}
                         </span>
                       </div>
@@ -330,24 +335,28 @@ export const TodayPage: React.FC<TodayPageProps> = ({
                       key={t.id}
                       type="button"
                       onClick={() => onToggleTask?.(t.id)}
-                      className="w-full flex items-center justify-between gap-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/6 px-1.5 py-1 text-left cursor-pointer"
+                      className="w-full min-h-[28px] flex items-center justify-between gap-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.06] px-2 py-1 text-left cursor-pointer transition-colors"
                     >
                       <span className="flex items-center gap-1.5 min-w-0">
-                        {t.d ? (
-                          <Check className="w-2.5 h-2.5 text-[#22c55e] shrink-0" />
-                        ) : (
-                          <Square className="w-2.5 h-2.5 text-zinc-500 shrink-0" />
-                        )}
+                        <span
+                          className={`w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0 border ${
+                            t.d
+                              ? 'bg-[#30D158] border-[#30D158] text-black'
+                              : 'border-white/35 bg-transparent'
+                          }`}
+                        >
+                          {t.d && <Check className="w-2.5 h-2.5" strokeWidth={3} />}
+                        </span>
                         <span
                           className={`text-[10px] truncate ${
-                            t.d ? 'line-through text-zinc-500' : 'text-zinc-200'
+                            t.d ? 'line-through text-white/40' : 'text-white'
                           }`}
                         >
                           {t.t}
                         </span>
                       </span>
                       {t.due && (
-                        <span className="text-[9px] font-mono-tabular text-zinc-500 shrink-0">
+                        <span className="text-[9px] font-mono-tabular text-white/45 shrink-0">
                           {t.due.slice(11, 16)}
                         </span>
                       )}
@@ -358,14 +367,14 @@ export const TodayPage: React.FC<TodayPageProps> = ({
             </>
           ) : alertCount === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-2 py-3">
-              <p className="text-[10.5px] font-medium text-zinc-300">
+              <p className="text-[10.5px] font-medium text-white/65">
                 Todo al día
               </p>
               {!googleConnected && (
                 <button
                   type="button"
                   onClick={onConnectGoogle}
-                  className="mt-1.5 px-2 py-0.5 rounded-md bg-white/8 hover:bg-white/14 text-[9.5px] text-zinc-200 cursor-pointer"
+                  className="ios27-glass-control mt-1.5 px-2.5 py-1 rounded-full text-[9.5px] font-medium text-white cursor-pointer"
                 >
                   Conectar Google
                 </button>
@@ -376,18 +385,18 @@ export const TodayPage: React.FC<TodayPageProps> = ({
               {notifications.map((n) => (
                 <div
                   key={n.id}
-                  className="rounded-lg bg-white/[0.04] border border-white/6 p-1.5"
+                  className="rounded-xl bg-white/[0.06] border border-white/[0.08] p-1.5"
                 >
                   <div className="flex items-center justify-between text-[10px]">
                     <span className="font-semibold text-white truncate">
                       {n.title}
                     </span>
-                    <span className="text-zinc-500 font-mono-tabular shrink-0 ml-1">
+                    <span className="text-white/45 font-mono-tabular shrink-0 ml-1">
                       {n.time}
                     </span>
                   </div>
                   {messagePreview && n.body && (
-                    <p className="text-[9.5px] text-zinc-400 mt-0.5 line-clamp-1">
+                    <p className="text-[9.5px] text-white/55 mt-0.5 line-clamp-1">
                       {n.body}
                     </p>
                   )}
@@ -397,10 +406,10 @@ export const TodayPage: React.FC<TodayPageProps> = ({
               {gmailMessages.map((m) => (
                 <div
                   key={m.id}
-                  className="rounded-lg bg-white/[0.04] border border-white/6 p-1.5"
+                  className="rounded-xl bg-white/[0.06] border border-white/[0.08] p-1.5"
                 >
                   <div className="flex items-center gap-1 text-[10px] font-medium text-white truncate">
-                    <Mail className="w-2.5 h-2.5 text-[#ea4335] shrink-0" />
+                    <Mail className="w-2.5 h-2.5 text-[#FF375F] shrink-0" />
                     <span className="truncate">{m.subject}</span>
                   </div>
                 </div>
@@ -410,10 +419,10 @@ export const TodayPage: React.FC<TodayPageProps> = ({
         </div>
       </div>
 
-      {/* Right Column: Interactive Monthly Calendar */}
-      <div className="flex flex-col min-h-0 rounded-xl bg-[#11121b] border border-white/10 p-2 justify-between">
+      {/* Right Column: iOS 27 Liquid Glass Calendar Grid */}
+      <div className="ios27-glass-card flex flex-col min-h-0 rounded-[16px] p-1.5 justify-between">
         <div className="flex items-center justify-between gap-1 mb-0.5 shrink-0">
-          <span className="text-[11px] font-display font-bold text-white truncate">
+          <span className="text-[10.5px] font-display font-bold text-white truncate px-0.5">
             {monthTitle}
           </span>
           <div className="flex items-center gap-0.5 shrink-0">
@@ -421,7 +430,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
               <button
                 type="button"
                 onClick={jumpToToday}
-                className="px-1 py-0.5 rounded text-[9px] font-medium text-[#38bdf8] hover:bg-white/10 cursor-pointer"
+                className="min-h-[22px] px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold text-[#0A84FF] hover:bg-white/10 cursor-pointer"
               >
                 Hoy
               </button>
@@ -430,7 +439,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
               type="button"
               onClick={() => shiftMonth(-1)}
               aria-label="Mes anterior"
-              className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              className="w-6 h-6 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/10 cursor-pointer"
             >
               <ChevronLeft className="w-3 h-3" />
             </button>
@@ -438,7 +447,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
               type="button"
               onClick={() => shiftMonth(1)}
               aria-label="Mes siguiente"
-              className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              className="w-6 h-6 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/10 cursor-pointer"
             >
               <ChevronRight className="w-3 h-3" />
             </button>
@@ -449,7 +458,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
           {weekdays.map((d, i) => (
             <span
               key={`${d}-${i}`}
-              className="text-[8px] font-semibold text-zinc-500"
+              className="text-[8px] font-semibold text-white/40"
             >
               {d}
             </span>
@@ -473,12 +482,12 @@ export const TodayPage: React.FC<TodayPageProps> = ({
                   setSelectedDate(key);
                   setLeftTab('agenda');
                 }}
-                className={`relative h-[15px] flex items-center justify-center rounded text-[9px] font-mono-tabular transition-colors cursor-pointer ${
+                className={`relative w-[17px] h-[16px] mx-auto flex items-center justify-center rounded-full text-[9px] font-mono-tabular transition-colors cursor-pointer ${
                   isToday
-                    ? 'bg-[#2f9bff] text-white font-bold'
+                    ? 'bg-[#0A84FF] text-white font-bold'
                     : isSelected
-                    ? 'bg-white/18 text-white font-semibold ring-1 ring-white/40'
-                    : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                    ? 'bg-white/20 text-white font-semibold ring-1 ring-white/45'
+                    : 'text-white/80 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 {day}
@@ -486,7 +495,7 @@ export const TodayPage: React.FC<TodayPageProps> = ({
                   <span
                     aria-hidden="true"
                     className={`absolute bottom-[1px] w-1 h-1 rounded-full ${
-                      hasEvents ? 'bg-[#38bdf8]' : 'bg-[#22c55e]'
+                      hasEvents ? 'bg-[#64D2FF]' : 'bg-[#30D158]'
                     }`}
                   />
                 )}

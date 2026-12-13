@@ -15,7 +15,24 @@ import {
   transferSpotifyPlayback,
 } from '../services/spotify';
 import { TrackItem } from '../types/aenzoria';
-import { SmtcMediaState } from '../types/electron';
+import { SmtcCapabilities, SmtcMediaState } from '../types/electron';
+
+const LAST_TRACK_STORAGE_KEY = 'aenzoria_last_played_track';
+
+function readStoredLastTrack(): TrackItem | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_TRACK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as TrackItem | null;
+    if (parsed && typeof parsed.title === 'string' && parsed.title.trim()) {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupted cache
+  }
+  return null;
+}
 
 export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   const [localTracks, setLocalTracks] = useState<TrackItem[]>([]);
@@ -50,6 +67,9 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     null
   );
   const [fallbackDurationSec, setFallbackDurationSec] = useState<number>(0);
+  const [lastTrack, setLastTrack] = useState<TrackItem | null>(() =>
+    readStoredLastTrack()
+  );
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const createdUrlsRef = useRef<string[]>([]);
@@ -59,6 +79,7 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     posSec: 0,
     trackKey: '',
   });
+  const lastVolDragUntilRef = useRef<number>(0);
   const lastSmtcSigRef = useRef<string>('');
 
   // Restore saved Spotify PKCE session on mount & subscribe to auth/SDK changes
@@ -123,6 +144,7 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
           sourceLabel: rawState.sourceLabel,
           shuffleActive: rawState.shuffleActive,
           repeatMode: rawState.repeatMode,
+          capabilities: rawState.capabilities,
           sessions: rawState.sessions,
         };
         const incomingKey = `${normalizedState.title}|${normalizedState.artist || ''}`;
@@ -141,19 +163,27 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
           lastSeekLockRef.current.until = 0;
         }
         setSmtcState(nextState);
-        if (typeof normalizedState.shuffleActive === 'boolean' && !isSpotifyConnected()) {
-          setShuffle(normalizedState.shuffleActive);
-        }
-        if (typeof normalizedState.repeatMode === 'string' && normalizedState.repeatMode && !isSpotifyConnected()) {
-          setRepeat(normalizedState.repeatMode !== 'None');
+        const isSpotifySource = Boolean(
+          normalizedState.sourceApp?.toLowerCase().includes('spotify')
+        );
+        const shouldUseSpotifyWebFlags =
+          isSpotifyConnected() && isSpotifySource && !normalizedState.capabilities;
+        if (!shouldUseSpotifyWebFlags) {
+          if (normalizedState.capabilities?.canShuffle === false) {
+            setShuffle(false);
+          } else if (typeof normalizedState.shuffleActive === 'boolean') {
+            setShuffle(normalizedState.shuffleActive);
+          }
+          if (normalizedState.capabilities?.canRepeat === false) {
+            setRepeat(false);
+          } else if (typeof normalizedState.repeatMode === 'string' && normalizedState.repeatMode) {
+            setRepeat(normalizedState.repeatMode !== 'None');
+          }
         }
         const sig = `${normalizedState.title}|${normalizedState.artist || ''}|${isPlaying}`;
         if (sig !== lastSmtcSigRef.current) {
           lastSmtcSigRef.current = sig;
-          if (
-            isSpotifyConnected() &&
-            normalizedState.sourceApp?.toLowerCase().includes('spotify')
-          ) {
+          if (isSpotifyConnected() && isSpotifySource) {
             setSpotifySyncTick((t) => t + 1);
           }
         }
@@ -181,9 +211,14 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
           isPlaying: t.media.isPlaying,
           title: t.media.title,
           artist: t.media.artist,
+          album: t.media.album || '',
           artworkUrl: t.media.coverUrl || undefined,
-          sourceLabel: t.media.app,
-          sourceApp: t.media.app,
+          sourceLabel: t.media.sourceLabel || t.media.app,
+          sourceApp: t.media.sourceApp || t.media.app,
+          shuffleActive: t.media.shuffleActive,
+          repeatMode: t.media.repeatMode,
+          capabilities: t.media.capabilities,
+          sessions: Array.isArray(t.media.sessions) ? t.media.sessions : undefined,
           positionSec: t.media.positionSec ?? 0,
           durationSec: t.media.durationSec ?? 0,
         });
@@ -321,6 +356,9 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     const low = (smtcState.sourceApp || '').toLowerCase();
     if (low.includes('spotify')) return 'Spotify';
     if (low.includes('chrome')) return 'Chrome';
+    if (low.includes('zune') || low.includes('wmplayer') || low.includes('mediaplayer')) {
+      return 'Windows Media';
+    }
     if (low.includes('edge')) return 'Edge';
     if (low.includes('firefox')) return 'Firefox';
     if (low.includes('vlc')) return 'VLC';
@@ -346,7 +384,7 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     usingLocal && localTrack
       ? localTrack.artworkUrl
       : smtcState?.available
-      ? smtcState.artworkUrl || spotifyState?.artworkUrl || undefined
+      ? smtcState.artworkUrl || (smtcSpotifyActive ? spotifyState?.artworkUrl : undefined) || undefined
       : spotifyState
       ? spotifyState.artworkUrl || undefined
       : localTrack?.artworkUrl;
@@ -478,18 +516,12 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
       return {
         id: `smtc-${smtcTitle}-${smtcArtist}`,
         title: smtcTitle,
-        artist:
-          smtcArtist ||
-          (smtcSpotifyActive
-            ? 'Spotify Desktop'
-            : smtcChromeActive
-            ? 'Google Chrome'
-            : 'Reproductor PC'),
-        album: smtcAlbum || (smtcChromeActive ? 'Google Chrome' : 'Windows Media'),
+        artist: smtcArtist || '',
+        album: smtcAlbum || '',
         durationSec:
           smtcDur && smtcDur > 0
             ? smtcDur
-            : spotifyDur || fallbackDurationSec || 0,
+            : (smtcSpotifyActive ? spotifyDur : 0) || fallbackDurationSec || 0,
         artworkUrl: resolvedArtwork,
         source: 'smtc',
         coverColor: smtcSpotifyActive
@@ -531,6 +563,44 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     spotifyTitle,
     spotifyUri,
     usingLocal,
+  ]);
+
+  useEffect(() => {
+    if (!activeTrack?.title) return;
+    const safeArtwork =
+      activeTrack.artworkUrl && activeTrack.artworkUrl.length > 180_000
+        ? undefined
+        : activeTrack.artworkUrl;
+    const snapshot: TrackItem = {
+      id: activeTrack.id,
+      title: activeTrack.title,
+      artist: activeTrack.artist || '',
+      album: activeTrack.album || '',
+      durationSec: activeTrack.durationSec || 0,
+      artworkUrl: safeArtwork,
+      source: activeTrack.source,
+      spotifyUri: activeTrack.spotifyUri,
+      coverColor: activeTrack.coverColor,
+    };
+    setLastTrack(snapshot);
+    try {
+      window.localStorage.setItem(
+        LAST_TRACK_STORAGE_KEY,
+        JSON.stringify(snapshot)
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [
+    activeTrack?.album,
+    activeTrack?.artist,
+    activeTrack?.artworkUrl,
+    activeTrack?.coverColor,
+    activeTrack?.durationSec,
+    activeTrack?.id,
+    activeTrack?.source,
+    activeTrack?.spotifyUri,
+    activeTrack?.title,
   ]);
 
   const playing =
@@ -592,10 +662,10 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   const scheduleSmtcRefresh = useCallback(() => {
     window.setTimeout(() => {
       window.aenzoriaElectron?.smtcControl?.('refresh').catch(() => {});
-    }, 150);
+    }, 110);
     window.setTimeout(() => {
       window.aenzoriaElectron?.smtcControl?.('refresh').catch(() => {});
-    }, 500);
+    }, 360);
   }, []);
 
   const nextTrack = useCallback(() => {
@@ -700,16 +770,22 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   const togglePlay = useCallback(() => {
     if (shouldPreferSmtc || activeTrack?.source === 'smtc') {
       const nextPlaying = !playing;
-      setSmtcState((p) => (p ? { ...p, playing: nextPlaying } : p));
+      const action = nextPlaying ? 'play' : 'pause';
+      setSmtcState((p) => (p ? { ...p, playing: nextPlaying, isPlaying: nextPlaying } : p));
       if (activeTrack?.source === 'spotify') {
         setSpotifyState((p) => (p ? { ...p, playing: nextPlaying } : p));
       }
-      window.aenzoriaElectron
-        ?.smtcControl(nextPlaying ? 'play' : 'pause')
-        .catch(() => {
-          window.aenzoriaElectron?.smtcControl?.('playPause').catch(() => {});
+      window.aenzoriaElectron?.smtcControl?.(action)
+        .then((ok) => {
+          if (!ok) {
+            return window.aenzoriaElectron?.smtcControl?.('playPause');
+          }
+          return ok;
+        })
+        .catch(() => {})
+        .finally(() => {
+          scheduleSmtcRefresh();
         });
-      scheduleSmtcRefresh();
       return;
     }
     if (activeTrack?.source === 'spotify') {
@@ -793,6 +869,7 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   const setVolume = useCallback(
     (vol: number) => {
       const clamped = Math.max(0, Math.min(100, Math.round(vol)));
+      lastVolDragUntilRef.current = Date.now() + 450;
       setVolumeState(clamped);
       if (window.aenzoriaElectron?.setSystemVolume) {
         window.aenzoriaElectron.setSystemVolume(clamped).catch(() => {});
@@ -803,6 +880,12 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     },
     [activeTrack?.source, isNotchSdkActive]
   );
+
+  const syncExternalVolume = useCallback((vol: number) => {
+    if (!Number.isFinite(vol) || vol < 0 || vol > 100) return;
+    if (Date.now() < lastVolDragUntilRef.current) return;
+    setVolumeState(Math.round(vol));
+  }, []);
 
   const toggleShuffle = useCallback(() => {
     setShuffle((prev) => {
@@ -918,26 +1001,168 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
   const selectSmtcSession = useCallback(
     (appId: string) => {
       if (!appId) return;
+      lastSeekLockRef.current.until = 0;
+      setFallbackArtworkUrl(null);
+      setFallbackDurationSec(0);
+      setSmtcState((prev) => {
+        if (!prev) return prev;
+        const target = Array.isArray(prev.sessions)
+          ? prev.sessions.find((s) => s.id === appId)
+          : undefined;
+        if (!target) {
+          return { ...prev, sourceApp: appId, artworkUrl: undefined };
+        }
+        return {
+          ...prev,
+          available: true,
+          sourceApp: target.id,
+          sourceLabel: target.label,
+          title: target.title || prev.title,
+          artist: target.artist || '',
+          album: '',
+          playing: target.playing,
+          isPlaying: target.playing,
+          positionSec: 0,
+          durationSec: 0,
+          artworkUrl: undefined,
+        };
+      });
       window.aenzoriaElectron?.smtcControl?.('selectSession', appId).catch(() => {});
       scheduleSmtcRefresh();
     },
     [scheduleSmtcRefresh]
   );
 
+  const resumeLastTrack = useCallback(async () => {
+    if (smtcState?.available) {
+      await window.aenzoriaElectron?.smtcControl?.('play').catch(() => {});
+      scheduleSmtcRefresh();
+      return;
+    }
+    if (localTracks.length > 0 && lastTrack?.source === 'local') {
+      setLocalPlaying(true);
+      return;
+    }
+    if (spotifyConnected) {
+      try {
+        if (lastTrack?.spotifyUri) {
+          await playSpotifyUri(lastTrack.spotifyUri, true);
+        } else {
+          await spotifyControl('play', undefined, false);
+        }
+        setSpotifySyncTick((t) => t + 1);
+        return;
+      } catch {
+        // Fallback to launching Spotify Desktop below
+      }
+    }
+    await openSpotifyApp(lastTrack?.spotifyUri);
+    if (window.aenzoriaElectron?.smtcControl) {
+      window.setTimeout(() => {
+        window.aenzoriaElectron?.smtcControl?.('play').catch(() => {});
+        window.aenzoriaElectron?.smtcControl?.('refresh').catch(() => {});
+      }, 1800);
+      window.setTimeout(() => {
+        window.aenzoriaElectron?.smtcControl?.('play').catch(() => {});
+        window.aenzoriaElectron?.smtcControl?.('refresh').catch(() => {});
+      }, 3600);
+    }
+  }, [
+    lastTrack?.source,
+    lastTrack?.spotifyUri,
+    localTracks.length,
+    scheduleSmtcRefresh,
+    smtcState?.available,
+    spotifyConnected,
+  ]);
+
   const smtcSessions = useMemo(
     () => (Array.isArray(smtcState?.sessions) ? smtcState.sessions : []),
     [smtcState?.sessions]
   );
 
+  const capabilities: SmtcCapabilities = useMemo(() => {
+    if (!activeTrack?.title) {
+      return {
+        canPlayPause: false,
+        canPlay: false,
+        canPause: false,
+        canNext: false,
+        canPrev: false,
+        canSeek: false,
+        canShuffle: false,
+        canRepeat: false,
+      };
+    }
+    if (activeTrack.source === 'local') {
+      const multi = localTracks.length > 1;
+      return {
+        canPlayPause: true,
+        canPlay: true,
+        canPause: true,
+        canNext: multi,
+        canPrev: multi,
+        canSeek: Boolean(activeTrack.src && durationSec > 0),
+        canShuffle: multi,
+        canRepeat: true,
+      };
+    }
+    if (activeTrack.source === 'spotify') {
+      return {
+        canPlayPause: true,
+        canPlay: true,
+        canPause: true,
+        canNext: true,
+        canPrev: true,
+        canSeek: durationSec > 0,
+        canShuffle: true,
+        canRepeat: true,
+      };
+    }
+    const c = smtcState?.capabilities;
+    if (c) {
+      return {
+        canPlayPause: Boolean(c.canPlayPause ?? (c.canPlay || c.canPause || true)),
+        canPlay: smtcSpotifyActive || Boolean(c.canPlay ?? true),
+        canPause: smtcSpotifyActive || Boolean(c.canPause ?? true),
+        canNext: smtcSpotifyActive || Boolean(c.canNext),
+        canPrev: smtcSpotifyActive || Boolean(c.canPrev),
+        canSeek: Boolean(c.canSeek) && durationSec > 0,
+        canShuffle: Boolean(c.canShuffle),
+        canRepeat: Boolean(c.canRepeat),
+      };
+    }
+    return {
+      canPlayPause: true,
+      canPlay: true,
+      canPause: true,
+      canNext: true,
+      canPrev: true,
+      canSeek: durationSec > 0,
+      canShuffle: false,
+      canRepeat: false,
+    };
+  }, [
+    activeTrack?.source,
+    activeTrack?.src,
+    activeTrack?.title,
+    durationSec,
+    localTracks.length,
+    smtcSpotifyActive,
+    smtcState?.capabilities,
+  ]);
+
   return {
     tracks: localTracks,
     currentIndex,
     track: activeTrack,
+    lastTrack,
     playing,
     positionSec,
     durationSec,
     shuffle,
     repeat,
+    capabilities,
     volume,
     spotifyConnected,
     spotifyProfile,
@@ -951,7 +1176,7 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     spotifyDeviceName,
     spotifyDiagnosticNotice,
     setVolume,
-    syncExternalVolume: setVolumeState,
+    syncExternalVolume,
     togglePlay,
     setPlaying: setLocalPlaying,
     prevTrack,
@@ -966,6 +1191,7 @@ export function useAudioPlayer(expanded = true, _lyricsActive = true) {
     disconnectSpotifyAccount,
     playSpotifyTrack,
     openSpotify,
+    resumeLastTrack,
     syncSpotifyDevice,
     triggerSpotifyRefresh: () => setSpotifySyncTick((t) => t + 1),
   };

@@ -39,7 +39,7 @@ export const PomodoroPage: React.FC<PomodoroPageProps> = ({
     totalSeconds > 0
       ? Math.min(1, Math.max(0, 1 - secondsLeft / totalSeconds))
       : 0;
-  const accentColor = phase === 'long' || isBreak ? '#20b2a0' : '#8a6cf0';
+  const accentColor = phase === 'long' || isBreak ? '#30D158' : '#FF9F0A';
 
   const currentTargetMin =
     phase === 'long'
@@ -55,16 +55,16 @@ export const PomodoroPage: React.FC<PomodoroPageProps> = ({
 
   const phaseLabel =
     phase === 'long'
-      ? 'Long · 4 of 4'
+      ? 'Descanso largo · 4/4'
       : isBreak
-      ? `Short · ${phase} of 4`
-      : `Focus · ${phase} of 4`;
+      ? `Descanso · ${phase}/4`
+      : `Enfoque · ${phase}/4`;
 
   const statusText = running
     ? isBreak
-      ? `${currentTargetMin} min Break`
-      : `${currentTargetMin} min Focus`
-    : `${currentTargetMin} min Ready`;
+      ? `${currentTargetMin} min descanso`
+      : `${currentTargetMin} min enfoque`
+    : `${currentTargetMin} min listo`;
 
   const stageItems: Array<{
     key: string;
@@ -74,89 +74,90 @@ export const PomodoroPage: React.FC<PomodoroPageProps> = ({
   }> = [
     {
       key: '1-focus',
-      label: '1 Focus',
+      label: '1 Enfoque',
       active: !isBreak && (phase === 1 || phase === 2),
       onClick: () => onSelectPhase(1, false),
     },
     {
       key: '2-short',
-      label: '2 Short',
+      label: '2 Corto',
       active: isBreak && phase !== 'long',
       onClick: () =>
         onSelectPhase(typeof phase === 'number' ? phase : 1, true),
     },
     {
       key: '3-focus',
-      label: '3 Focus',
+      label: '3 Enfoque',
       active: !isBreak && (phase === 3 || phase === 4),
       onClick: () => onSelectPhase(3, false),
     },
     {
       key: '4-long',
-      label: '4 Long',
+      label: '4 Largo',
       active: phase === 'long',
       onClick: () => onSelectPhase('long', true),
     },
   ];
 
   return (
-    <div className="flex items-stretch justify-between gap-4 h-full px-1.5 py-0.5">
-      {/* Left Column: Title, Phase, Big Clock, Ready State */}
-      <div className="w-[136px] shrink-0 flex flex-col justify-between py-0.5">
-        <div>
-          <div className="text-[12.5px] font-display font-bold text-white leading-tight">
-            Pomodoro
-          </div>
-          <div className="text-[11px] text-zinc-400 mt-0.5 tabular-nums">
-            {phaseLabel}
-          </div>
+    <div className="flex items-stretch justify-between gap-2.5 h-full px-1 py-0.5">
+      {/* Left Column: iOS 27 Liquid Glass Apple Clock Countdown */}
+      <div
+        className="ios27-glass-card w-[132px] shrink-0 rounded-[16px] px-2.5 py-2 flex flex-col justify-between relative overflow-hidden"
+        style={{
+          backgroundImage: `radial-gradient(circle at 18% 12%, ${accentColor}26, transparent 62%)`,
+        }}
+      >
+        <div className="text-[10.5px] font-semibold text-white/65 tabular-nums truncate">
+          {phaseLabel}
         </div>
 
-        <div className="space-y-1">
-          <div className="text-[31px] font-display font-bold text-white leading-none tracking-tight tabular-nums">
+        <div className="space-y-1.5 my-auto">
+          <div className="text-[28px] font-display font-bold text-white leading-none tracking-tight tabular-nums">
             {formatted}
           </div>
-          <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
+          <div className="w-full h-1.5 rounded-full bg-white/[0.12] border border-white/[0.06] overflow-hidden">
             <div
               className="h-full rounded-full transition-[width] duration-300"
               style={{
                 width: `${Math.round(progress * 100)}%`,
                 backgroundColor: accentColor,
+                boxShadow: `0 0 8px ${accentColor}88`,
               }}
             />
           </div>
         </div>
 
-        <div className="text-[10.5px] font-medium text-zinc-400 tabular-nums">
+        <div className="text-[10px] font-medium text-white/55 tabular-nums truncate">
           {statusText}
         </div>
       </div>
 
-      {/* Right Column: This round + Stepper + Start/Reset + Stage Pills + Summary */}
-      <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+      {/* Right Column: iOS 27 Liquid Glass Stepper + Capsules + Segmented Control */}
+      <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5 gap-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-zinc-400">
-            This round
+          <span className="text-[10.5px] font-medium text-white/60">
+            Esta ronda
           </span>
-          <div className="inline-flex items-center gap-1 rounded-lg bg-[#161722] border border-white/10 px-1.5 py-0.5">
+          <div className="ios27-glass-pill inline-flex items-center gap-0.5 rounded-full p-0.5">
             <button
               type="button"
               onClick={() => onAdjustDuration?.(-1)}
               aria-label="Restar 1 minuto"
-              className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer active:scale-90"
+              className="w-6 h-5 rounded-full flex items-center justify-center text-white/70 hover:text-white hover:bg-white/[0.14] cursor-pointer active:scale-90 transition-colors"
             >
-              <Minus className="w-2.5 h-2.5" />
+              <Minus className="w-3 h-3" />
             </button>
-            <span className="text-[11px] font-mono-tabular font-semibold text-white min-w-[44px] text-center">
+            <span className="text-[10.5px] font-mono-tabular font-semibold text-white min-w-[42px] text-center">
               {currentTargetMin} min
             </span>
             <button
               type="button"
               onClick={() => onAdjustDuration?.(1)}
               aria-label="Sumar 1 minuto"
-              className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer active:scale-90"
+              className="w-6 h-5 rounded-full flex items-center justify-center text-white/70 hover:text-white hover:bg-white/[0.14] cursor-pointer active:scale-90 transition-colors"
             >
-              <Plus className="w-2.5 h-2.5" />
+              <Plus className="w-3 h-3" />
             </button>
           </div>
         </div>
@@ -165,48 +166,86 @@ export const PomodoroPage: React.FC<PomodoroPageProps> = ({
           <button
             type="button"
             onClick={onToggle}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white transition-transform active:scale-[0.94] cursor-pointer"
-            style={{ backgroundColor: accentColor }}
+            className="ios27-specular-btn flex-1 min-h-[29px] inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold text-black transition-transform active:scale-[0.95] cursor-pointer"
+            style={{
+              backgroundColor: accentColor,
+              backgroundImage:
+                'linear-gradient(180deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0) 60%)',
+            }}
           >
             {running ? (
-              <Pause className="w-3.5 h-3.5 fill-current" />
+              <Pause className="w-3 h-3 fill-current" />
             ) : (
-              <Play className="w-3.5 h-3.5 fill-current" />
+              <Play className="w-3 h-3 fill-current" />
             )}
-            {running ? 'Pause' : 'Start'}
+            {running ? 'Pausar' : 'Iniciar'}
           </button>
           <button
             type="button"
             onClick={onReset}
-            aria-label="Reiniciar Pomodoro"
-            title="Reset"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/8 hover:bg-white/14 text-[11px] font-medium text-zinc-200 transition-all active:scale-[0.94] cursor-pointer"
+            aria-label="Reiniciar temporizador"
+            title="Reiniciar"
+            className="ios27-glass-control min-h-[29px] inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-medium text-white transition-all active:scale-[0.95] cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
-            Reset
+            Reiniciar
           </button>
         </div>
 
-        <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[#161722] border border-white/8">
+        <div className="ios27-glass-pill grid grid-cols-4 gap-0.5 p-0.5 rounded-full">
           {stageItems.map((st) => (
             <button
               key={st.key}
               type="button"
               onClick={st.onClick}
-              className={`px-1 py-0.5 rounded-md text-[10px] font-semibold transition-all active:scale-[0.93] cursor-pointer truncate ${
+              className={`min-h-[24px] px-1 py-0.5 rounded-full text-[9.5px] font-semibold transition-all active:scale-[0.94] cursor-pointer truncate ${
                 st.active
-                  ? 'text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'text-black shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                  : 'text-white/60 hover:text-white'
               }`}
-              style={st.active ? { backgroundColor: accentColor } : undefined}
+              style={
+                st.active
+                  ? {
+                      backgroundColor: accentColor,
+                      backgroundImage:
+                        'linear-gradient(180deg, rgba(255,255,255,0.26) 0%, rgba(255,255,255,0) 70%)',
+                    }
+                  : undefined
+              }
             >
               {st.label}
             </button>
           ))}
         </div>
 
-        <div className="text-[10.5px] text-zinc-500 font-mono-tabular text-right">
-          {totalH} h {totalM} min · 4 sessions
+        <div className="flex items-center justify-between gap-2 pt-0.5 px-0.5">
+          <div className="flex items-center gap-1.5" aria-label="Progreso de rondas">
+            {[1, 2, 3, 4].map((step) => {
+              const currentNum = phase === 'long' ? 4 : phase;
+              const isCurrent = phase !== 'long' && currentNum === step;
+              const isCompleted =
+                phase === 'long' || currentNum > step;
+              return (
+                <span
+                  key={step}
+                  className={`block rounded-full transition-all ${
+                    isCurrent
+                      ? 'w-3.5 h-1.5'
+                      : 'w-1.5 h-1.5'
+                  }`}
+                  style={{
+                    backgroundColor:
+                      isCurrent || isCompleted
+                        ? accentColor
+                        : 'rgba(255, 255, 255, 0.22)',
+                  }}
+                />
+              );
+            })}
+          </div>
+          <div className="text-[9.5px] text-white/50 font-mono-tabular leading-none truncate">
+            {totalH} h {totalM} min · 4 sesiones
+          </div>
         </div>
       </div>
     </div>

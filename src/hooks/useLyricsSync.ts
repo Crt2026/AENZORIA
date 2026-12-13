@@ -191,7 +191,7 @@ export function useLyricsSync(
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setLoading(false);
-        setStatus('Lyrics not available');
+        setStatus('Letra no disponible para esta canción');
         return;
       }
 
@@ -265,7 +265,7 @@ export function useLyricsSync(
           entry = {
             lrcLines: parsed,
             plainLyrics: '',
-            status: parsed.length ? '' : 'Lyrics not available',
+            status: parsed.length ? '' : 'Letra no disponible para esta canción',
           };
         } else if (data?.plainLyrics) {
           entry = { lrcLines: [], plainLyrics: data.plainLyrics, status: '' };
@@ -273,7 +273,7 @@ export function useLyricsSync(
           entry = {
             lrcLines: [],
             plainLyrics: '',
-            status: 'Lyrics not available',
+            status: 'Letra no disponible para esta canción',
           };
         }
 
@@ -292,7 +292,7 @@ export function useLyricsSync(
         if (reqSeqRef.current !== reqId) return;
         setLrcLines([]);
         setPlainLyrics('');
-        setStatus('Lyrics not available');
+        setStatus('Letra no disponible para esta canción');
       } finally {
         window.clearTimeout(timeoutId);
         if (abortRef.current === controller) {
@@ -339,7 +339,7 @@ export function useLyricsSync(
     };
   }, [resolvedArtist, resolvedTitle, resolvedAlbum, lyricsOn, fetchLyrics, cancelPending]);
 
-  if (lrcLines.length === 0 || (!playing && positionSec <= 0)) {
+  if (lrcLines.length === 0) {
     return {
       lrcLines,
       plainLyrics,

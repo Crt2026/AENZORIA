@@ -58,6 +58,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
     >
       {BAR_PROFILES.map((bar, idx) => {
         const activeHeightRatio = bar.shape * volumeScale;
+        const pausedHeightRatio = bar.shape * 0.62;
         const barAccent = idx % 2 === 1 && secondaryColor ? secondaryColor : color;
         const resolvedColor =
           tintMode === 'white'
@@ -72,7 +73,7 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({
             className="h-full inline-flex items-center justify-center"
             style={{
               width: `${dims.barWidth}px`,
-              transform: `scaleY(${isPlaying ? activeHeightRatio : 1})`,
+              transform: `scaleY(${isPlaying ? activeHeightRatio : pausedHeightRatio})`,
               transformOrigin: 'center',
               transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
               willChange: 'transform',

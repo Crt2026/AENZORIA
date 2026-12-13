@@ -13,6 +13,7 @@ import {
   Minimize2,
   Paperclip,
   RotateCcw,
+  ScanText,
   Send,
   Sparkles,
   Square,
@@ -48,6 +49,7 @@ interface ChatPageProps {
   onRegenerateLast?: () => void;
   onSpeakMessage?: (text: string) => void;
   onToggleMic?: () => void;
+  onOpenOcr?: () => void;
   onToggleExpandedReading?: () => void;
   onTranslateActiveChange?: (active: boolean) => void;
   onClearChat: () => void;
@@ -88,7 +90,7 @@ function renderInlineMarkdown(line: string, keyPrefix: string): React.ReactNode[
       nodes.push(
         <code
           key={k}
-          className="px-1 py-0.5 rounded bg-black/45 border border-white/10 font-mono text-[10px] text-[#e9d5ff]"
+          className="px-1 py-0.5 rounded bg-black/45 border border-white/[0.09] font-mono text-[10px] text-[#64D2FF]"
         >
           {token.slice(1, -1)}
         </code>
@@ -299,20 +301,20 @@ const FormattedMessageBody: React.FC<{
           return (
             <div
               key={codeKey}
-              className="rounded-lg bg-[#080a10] border border-white/12 overflow-hidden my-1 shadow-inner"
+              className="rounded-xl bg-[#0e0e11] border border-white/[0.09] overflow-hidden my-1 shadow-inner"
             >
-              <div className="flex items-center justify-between px-2.5 py-1 bg-white/[0.05] border-b border-white/10 text-[10px] text-zinc-400">
-                <span className="font-mono lowercase text-zinc-300">
+              <div className="flex items-center justify-between px-2.5 py-1 bg-[#1c1c1e] border-b border-white/[0.08] text-[10px] text-white/60">
+                <span className="font-mono lowercase text-white/80">
                   {seg.lang}
                 </span>
                 <button
                   type="button"
                   onClick={() => onCopy(seg.value, codeKey)}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-200 hover:text-white cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.07] hover:bg-white/[0.14] text-white/85 hover:text-white cursor-pointer transition-colors"
                 >
                   {copiedKey === codeKey ? (
                     <>
-                      <Check className="w-2.5 h-2.5 text-[#22c55e]" />
+                      <Check className="w-2.5 h-2.5 text-[#30D158]" />
                       Copiado
                     </>
                   ) : (
@@ -344,11 +346,11 @@ const FormattedMessageBody: React.FC<{
                 return (
                   <div
                     key={`${msgId}-tbl-${sIdx}-${bIdx}`}
-                    className="my-1.5 overflow-x-auto rounded-lg border border-white/12 bg-[#0c0e17]"
+                    className="my-1.5 overflow-x-auto rounded-xl border border-white/[0.09] bg-[#141416]"
                   >
                     <table className="w-full border-collapse text-left text-[10px]">
                       <thead>
-                        <tr className="bg-white/[0.06] border-b border-white/10">
+                        <tr className="bg-[#1c1c1e] border-b border-white/[0.08]">
                           {block.headers.map((h, hIdx) => (
                             <th
                               key={hIdx}
@@ -482,7 +484,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   isSpeaking = false,
   listening = false,
   expandedReading = false,
-  accent,
+  accent: _accent,
   assistantName,
   inputRef,
   onSendMessage,
@@ -491,6 +493,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   onRegenerateLast,
   onSpeakMessage,
   onToggleMic,
+  onOpenOcr,
   onToggleExpandedReading,
   onTranslateActiveChange,
   onClearChat,
@@ -723,21 +726,21 @@ export const ChatPage: React.FC<ChatPageProps> = ({
 
   if (translateMode) {
     return (
-      <div className="flex flex-col h-full gap-2 px-1 py-0.5">
-        <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xl bg-[#161622] border border-white/10">
-          <div className="flex items-center gap-2 text-xs font-semibold text-white">
-            <Languages className="w-4 h-4 text-[#7c5cff]" />
-            <span>Traductor Instantáneo</span>
-            <span className="text-[10px] font-normal text-zinc-400">
-              (Tab para volver a Ask {assistantName})
+      <div className="flex flex-col h-full gap-1.5 px-1 py-0.5">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-[13px] bg-[#1c1c1e] border border-white/[0.08]">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+            <Languages className="w-3.5 h-3.5 text-[#0A84FF]" />
+            <span>Traducir</span>
+            <span className="text-[9.5px] font-normal text-white/45">
+              (Tab para volver)
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <select
               value={targetLang}
               onChange={(e) => setTargetLang(e.target.value)}
               aria-label="Idioma destino"
-              className="bg-[#101018] border border-white/15 rounded-lg px-2 py-1 text-xs text-white focus:outline-none"
+              className="bg-[#2c2c2e] border border-white/[0.1] rounded-lg px-2 py-0.5 text-[10.5px] text-white focus:outline-none"
             >
               {TARGET_LANGS.map((l) => (
                 <option key={l.code} value={l.code}>
@@ -748,22 +751,22 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             <button
               type="button"
               onClick={() => setTranslateMode(false)}
-              className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/14 text-xs text-zinc-200 cursor-pointer"
+              className="px-2.5 py-0.5 rounded-full bg-[#2c2c2e] hover:bg-white/20 text-[10.5px] font-medium text-white cursor-pointer"
             >
-              Salir
+              Listo
             </button>
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 grid grid-cols-2 gap-2.5">
-          <div className="flex flex-col rounded-xl bg-[#111118] border border-white/10 p-2.5 gap-1.5">
-            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+        <div className="flex-1 min-h-0 grid grid-cols-2 gap-2">
+          <div className="flex flex-col rounded-[14px] bg-[#1c1c1e] border border-white/[0.08] p-2.5 gap-1">
+            <div className="flex items-center justify-between text-[10px] text-white/50">
               <span>Detección: {detectedLang}</span>
               {sourceText && (
                 <button
                   type="button"
                   onClick={() => setSourceText('')}
-                  className="hover:text-white cursor-pointer"
+                  className="text-[#0A84FF] hover:text-white cursor-pointer"
                 >
                   Limpiar
                 </button>
@@ -773,20 +776,26 @@ export const ChatPage: React.FC<ChatPageProps> = ({
               autoFocus
               value={sourceText}
               onChange={(e) => setSourceText(e.target.value)}
+              onFocus={(e) => {
+                const el = e.currentTarget;
+                window.setTimeout(() => {
+                  el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }, 90);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Tab' || e.key === 'Escape') {
                   e.preventDefault();
                   setTranslateMode(false);
                 }
               }}
-              placeholder="Escribe o pega texto para traducir en vivo..."
-              className="flex-1 w-full bg-transparent text-xs text-white placeholder:text-zinc-500 resize-none focus:outline-none leading-relaxed"
+              placeholder="Escribe o pega texto..."
+              className="ios-scroll-area flex-1 w-full bg-transparent text-[11.5px] text-white placeholder:text-white/35 resize-none focus:outline-none leading-relaxed"
             />
           </div>
 
-          <div className="flex flex-col rounded-xl bg-[#151520] border border-[#7c5cff]/30 p-2.5 gap-1.5">
-            <div className="flex items-center justify-between text-[11px] text-zinc-400">
-              <span className="inline-flex items-center gap-1 text-[#c4b5fd]">
+          <div className="flex flex-col rounded-[14px] bg-[#1c1c1e] border border-[#0A84FF]/35 p-2.5 gap-1">
+            <div className="flex items-center justify-between text-[10px] text-white/55">
+              <span className="inline-flex items-center gap-1 text-[#64D2FF] font-medium">
                 <ArrowLeftRight className="w-3 h-3" />
                 {targetLang}
               </span>
@@ -794,24 +803,24 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                 <button
                   type="button"
                   onClick={() => copyQuick(translatedText, 'tr')}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/18 text-white cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#2c2c2e] hover:bg-white/20 text-white cursor-pointer"
                 >
                   {copiedId === 'tr' ? (
-                    <Check className="w-3 h-3 text-[#22C55E]" />
+                    <Check className="w-2.5 h-2.5 text-[#30D158]" />
                   ) : (
-                    <Copy className="w-3 h-3" />
+                    <Copy className="w-2.5 h-2.5" />
                   )}
                   {copiedId === 'tr' ? 'Copiado' : 'Copiar'}
                 </button>
               )}
             </div>
-            <div className="flex-1 overflow-y-auto text-xs text-zinc-100 whitespace-pre-wrap leading-relaxed">
+            <div className="ios-scroll-area flex-1 overflow-y-auto text-[11.5px] text-white/95 whitespace-pre-wrap leading-relaxed">
               {translating ? (
-                <span className="text-zinc-400">Traduciendo</span>
+                <span className="text-white/50">Traduciendo...</span>
               ) : translatedText ? (
                 translatedText
               ) : (
-                <span className="text-zinc-500">La traducción aparecerá aquí</span>
+                <span className="text-white/35">La traducción aparecerá aquí</span>
               )}
             </div>
           </div>
@@ -842,57 +851,57 @@ export const ChatPage: React.FC<ChatPageProps> = ({
     >
       {/* Live Omnibox Instant Cards (Offline Math & Live Currency) */}
       {(mathResult || currencyResult || currencyLoading) && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-[#161724] border border-[#7c5cff]/45 shrink-0">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-[12px] bg-[#1c1c1e] border border-[#0A84FF]/40 shrink-0">
           {mathResult ? (
             <>
               <div className="flex items-center gap-2 min-w-0">
-                <Calculator className="w-4 h-4 text-[#FF9F1C] shrink-0" />
-                <span className="text-xs text-zinc-400 truncate">
+                <Calculator className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" />
+                <span className="text-[11px] text-white/55 truncate">
                   {mathResult.expression} =
                 </span>
-                <span className="text-sm font-display font-bold text-white tabular-nums">
+                <span className="text-[13px] font-display font-bold text-white tabular-nums">
                   {mathResult.formatted}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => copyQuick(mathResult.formatted, 'math')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/18 text-xs text-white cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#2c2c2e] hover:bg-white/20 text-[10.5px] font-medium text-white cursor-pointer shrink-0"
               >
                 {copiedId === 'math' ? (
-                  <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                  <Check className="w-3 h-3 text-[#30D158]" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3 h-3" />
                 )}
                 {copiedId === 'math' ? 'Copiado' : 'Copiar'}
               </button>
             </>
           ) : currencyLoading ? (
-            <div className="flex items-center gap-2 text-xs text-zinc-300">
-              <Coins className="w-4 h-4 text-[#22C55E]" />
-              Consultando tipo de cambio
+            <div className="flex items-center gap-2 text-[11px] text-white/75">
+              <Coins className="w-3.5 h-3.5 text-[#30D158]" />
+              Consultando tipo de cambio...
             </div>
           ) : (
             currencyResult && (
               <>
                 <div className="flex items-center gap-2 min-w-0">
-                  <Coins className="w-4 h-4 text-[#22C55E] shrink-0" />
-                  <span className="text-sm font-display font-bold text-white tabular-nums">
+                  <Coins className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                  <span className="text-[13px] font-display font-bold text-white tabular-nums">
                     {currencyResult.converted}
                   </span>
-                  <span className="text-[11px] text-zinc-400 truncate">
+                  <span className="text-[10.5px] text-white/50 truncate">
                     ({currencyResult.rateText})
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => copyQuick(currencyResult.converted, 'cur')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/18 text-xs text-white cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#2c2c2e] hover:bg-white/20 text-[10.5px] font-medium text-white cursor-pointer shrink-0"
                 >
                   {copiedId === 'cur' ? (
-                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                    <Check className="w-3 h-3 text-[#30D158]" />
                   ) : (
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy className="w-3 h-3" />
                   )}
                   {copiedId === 'cur' ? 'Copiado' : 'Copiar'}
                 </button>
@@ -902,17 +911,17 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         </div>
       )}
 
-      {/* Scrollable Message History */}
+      {/* Scrollable Message History (iOS Messages + Apple Intelligence) */}
       <div className="relative flex-1 min-h-0">
         {/* Discrete corner utilities: stop audio + expand reading + clear chat */}
-        <div className="absolute top-2 right-2.5 z-10 flex items-center gap-1">
+        <div className="absolute top-1.5 right-1.5 z-10 flex items-center gap-1">
           {isSpeaking && onStopSpeech && (
             <button
               type="button"
               onClick={onStopSpeech}
               aria-label="Detener voz"
               title="Silenciar a AENZORIA"
-              className="h-6 px-2 rounded-full bg-[#ef4444]/25 hover:bg-[#ef4444]/40 border border-[#ef4444]/45 backdrop-blur-sm text-[#fecaca] hover:text-white inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer shrink-0"
+              className="h-6 px-2 rounded-full bg-[#FF3B30]/22 hover:bg-[#FF3B30]/35 border border-[#FF3B30]/45 backdrop-blur-sm text-[#FF9F9A] hover:text-white inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer shrink-0"
             >
               <VolumeX className="w-2.5 h-2.5" />
               <span>Detener voz</span>
@@ -926,8 +935,8 @@ export const ChatPage: React.FC<ChatPageProps> = ({
               title={expandedReading ? 'Tamaño compacto' : 'Ampliar lectura'}
               className={`w-6 h-6 rounded-full border backdrop-blur-sm flex items-center justify-center transition-colors cursor-pointer ${
                 expandedReading
-                  ? 'bg-[#7c5cff]/30 border-[#a78bfa]/45 text-white'
-                  : 'bg-[#131522]/85 border-white/10 text-zinc-400 hover:text-white hover:bg-white/12'
+                  ? 'bg-[#0A84FF]/28 border-[#0A84FF]/55 text-white'
+                  : 'bg-[#2c2c2e]/85 border-white/[0.1] text-white/60 hover:text-white hover:bg-[#3a3a3c]'
               }`}
             >
               {expandedReading ? (
@@ -943,7 +952,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
               onClick={onClearChat}
               aria-label="Limpiar chat"
               title="Limpiar chat"
-              className="w-6 h-6 rounded-full bg-[#131522]/85 hover:bg-white/12 border border-white/10 backdrop-blur-sm text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="w-6 h-6 rounded-full bg-[#2c2c2e]/85 hover:bg-[#3a3a3c] border border-white/[0.1] backdrop-blur-sm text-white/60 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               <Trash2 className="w-2.5 h-2.5" />
             </button>
@@ -958,8 +967,8 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             stickToBottomRef.current = atBottom;
             setShowScrollBtn(!atBottom && messages.length > 2);
           }}
-          className={`h-full overflow-y-auto overscroll-contain rounded-xl bg-[#0b0d16]/95 border px-[14px] py-[12px] space-y-2.5 transition-colors ${
-            dragOver ? 'border-[#7c5cff]' : 'border-white/10'
+          className={`ios-scroll-area h-full overflow-y-auto overscroll-contain rounded-[14px] bg-[#111113]/95 border px-2.5 py-2 space-y-1.5 transition-colors ${
+            dragOver ? 'border-[#0A84FF]' : 'border-white/[0.08]'
           }`}
         >
           {messages.map((m, idx) => {
@@ -974,69 +983,63 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             return (
               <motion.div
                 key={m.id}
-                initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                initial={{ opacity: 0, y: 5, scale: 0.985 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                transition={{ duration: 0.16, ease: [0.32, 0.72, 0, 1] }}
                 className={`flex ${isMe ? 'justify-end' : 'justify-start'} ${
                   needsCornerPad
                     ? isSpeaking && onStopSpeech
-                      ? 'pr-28'
-                      : 'pr-14'
+                      ? 'pr-40'
+                      : 'pr-16'
                     : ''
                 }`}
               >
                 <div
-                  className={`group relative max-w-[88%] rounded-2xl px-3 py-1.5 text-[11px] leading-snug ${
+                  className={`group relative max-w-[88%] px-3 py-1.5 text-[11px] leading-snug ${
                     isMe
-                      ? 'text-white border border-[#8b74ff]/45 shadow-[0_2px_10px_rgba(124,92,255,0.18)]'
-                      : 'bg-[#151725]/95 text-zinc-100 border border-white/10'
+                      ? 'rounded-[16px] rounded-br-[4px] bg-[#0A84FF] text-white shadow-[0_2px_10px_rgba(10,132,255,0.28)]'
+                      : 'rounded-[16px] rounded-bl-[4px] bg-[#1c1c1e] text-white/95 border border-white/[0.08]'
                   }`}
-                  style={
-                    isMe
-                      ? {
-                          background:
-                            'linear-gradient(135deg, rgba(124, 92, 255, 0.34) 0%, rgba(59, 130, 246, 0.24) 100%)',
-                        }
-                      : undefined
-                  }
                 >
                   <div className="flex items-center justify-between gap-3 mb-0.5">
                     <span
-                      className="text-[10px] font-semibold inline-flex items-center gap-1"
-                      style={{ color: isMe ? '#ddd6fe' : accent }}
+                      className={`text-[9.5px] font-semibold inline-flex items-center gap-1 ${
+                        isMe ? 'text-white/80' : ''
+                      }`}
+                      style={!isMe ? { color: '#BF5AF2' } : undefined}
                     >
-                      {!isMe && <Sparkles className="w-2.5 h-2.5" />}
+                      {!isMe && <Sparkles className="w-2.5 h-2.5 text-[#BF5AF2]" />}
                       {isMe ? 'Tú' : assistantName} · {m.ts}
                     </span>
 
                     {!isMe && m.text && !isActivelyStreaming && (
                       <div
-                        className={`flex items-center gap-1 transition-opacity ${
+                        className={`flex items-center gap-0.5 transition-opacity ${
                           isLastAssistant
-                            ? 'opacity-75 group-hover:opacity-100'
-                            : 'opacity-0 group-hover:opacity-100'
+                            ? 'opacity-85 group-hover:opacity-100'
+                            : 'opacity-50 group-hover:opacity-100'
                         }`}
                       >
                         {onSpeakMessage && (
                           <button
                             type="button"
                             onClick={() => onSpeakMessage(m.text)}
-                            title="Leer con voz femenina"
-                            className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+                            title="Leer en voz alta"
+                            className="w-6 h-6 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/10 cursor-pointer"
                           >
-                            <Volume2 className="w-2.5 h-2.5" />
+                            <Volume2 className="w-3 h-3" />
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => copyQuick(m.text, m.id)}
                           title="Copiar respuesta"
-                          className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+                          className="w-6 h-6 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/10 cursor-pointer"
                         >
                           {copiedId === m.id ? (
-                            <Check className="w-2.5 h-2.5 text-[#22c55e]" />
+                            <Check className="w-3 h-3 text-[#30D158]" />
                           ) : (
-                            <Copy className="w-2.5 h-2.5" />
+                            <Copy className="w-3 h-3" />
                           )}
                         </button>
                         {isLastAssistant && idx > 0 && onRegenerateLast && (
@@ -1044,9 +1047,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                             type="button"
                             onClick={onRegenerateLast}
                             title="Regenerar respuesta"
-                            className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+                            className="w-6 h-6 rounded-full flex items-center justify-center text-white/55 hover:text-white hover:bg-white/10 cursor-pointer"
                           >
-                            <RotateCcw className="w-2.5 h-2.5" />
+                            <RotateCcw className="w-3 h-3" />
                           </button>
                         )}
                       </div>
@@ -1061,7 +1064,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                     />
                   )}
                   {m.attachmentName && !m.attachmentPreview && (
-                    <div className="text-[10px] text-zinc-300 mb-1">
+                    <div className="text-[10px] text-white/70 mb-1">
                       Adjunto: {m.attachmentName}
                     </div>
                   )}
@@ -1083,19 +1086,19 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           })}
 
           {typingText && (
-            <div className="flex items-center gap-2 px-2 py-1 text-[11px] text-zinc-200">
+            <div className="flex items-center gap-2 px-2 py-1 text-[11px] text-white/80">
               <span className="flex items-center gap-0.5" aria-hidden="true">
                 <span
-                  className="w-1.5 h-1.5 rounded-full animate-bounce"
-                  style={{ backgroundColor: accent, animationDelay: '0ms' }}
+                  className="w-1.5 h-1.5 rounded-full animate-bounce bg-[#0A84FF]"
+                  style={{ animationDelay: '0ms' }}
                 />
                 <span
-                  className="w-1.5 h-1.5 rounded-full animate-bounce"
-                  style={{ backgroundColor: accent, animationDelay: '150ms' }}
+                  className="w-1.5 h-1.5 rounded-full animate-bounce bg-[#BF5AF2]"
+                  style={{ animationDelay: '150ms' }}
                 />
                 <span
-                  className="w-1.5 h-1.5 rounded-full animate-bounce"
-                  style={{ backgroundColor: accent, animationDelay: '300ms' }}
+                  className="w-1.5 h-1.5 rounded-full animate-bounce bg-[#FF375F]"
+                  style={{ animationDelay: '300ms' }}
                 />
               </span>
               <span>{typingText}</span>
@@ -1116,16 +1119,19 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             }}
             title="Ir al último mensaje"
             aria-label="Ir al final"
-            className="absolute bottom-2 right-2 w-6 h-6 rounded-full bg-[#1b1c2c] hover:bg-[#272940] border border-white/18 text-white flex items-center justify-center shadow-lg cursor-pointer transition-transform active:scale-90"
+            className="absolute bottom-2 right-2 w-8 h-8 rounded-full bg-[#2c2c2e] hover:bg-[#3a3a3c] border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer transition-transform active:scale-90"
           >
-            <ArrowDown className="w-3 h-3" />
+            <ArrowDown className="w-3.5 h-3.5" />
           </button>
         )}
       </div>
 
-      {/* Single Row of Quick Suggestion Chips (auto-hidden when active conversation exists) */}
+      {/* Apple Intelligence Quick Suggestion Chips (auto-hidden when active conversation exists) */}
       {showQuickStarters && (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="ios-scroll-area flex items-center gap-1 overflow-x-auto pb-0.5 shrink-0"
+        >
           {QUICK_PROMPTS.map((q) => (
             <button
               key={q.label}
@@ -1134,8 +1140,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                 stickToBottomRef.current = true;
                 onSendMessage(q.prompt, null);
               }}
-              className="px-2.5 py-1 rounded-full bg-[#161826]/90 hover:bg-[#23263d] border border-white/12 text-[10px] font-medium text-zinc-200 hover:text-white transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[24px] px-2.5 py-0.5 rounded-full bg-[#1c1c1e] hover:bg-[#2c2c2e] border border-white/[0.1] text-[10px] font-medium text-white/85 hover:text-white transition-all active:scale-95 cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1"
             >
+              <Sparkles className="w-2.5 h-2.5 text-[#BF5AF2]" />
               {q.label}
             </button>
           ))}
@@ -1143,16 +1150,16 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       )}
 
       {attachment && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-[#191a28] border border-white/14 text-xs text-zinc-100 shrink-0">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-0.5 rounded-xl bg-[#1c1c1e] border border-white/[0.12] text-xs text-white shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             {attachment.previewUrl && (
               <img
                 src={attachment.previewUrl}
                 alt={attachment.filename}
-                className="w-5 h-5 rounded object-cover shrink-0"
+                className="w-4 h-4 rounded object-cover shrink-0"
               />
             )}
-            <span className="truncate text-[11px]">
+            <span className="truncate text-[10.5px]">
               Adjunto: {attachment.filename}
             </span>
           </div>
@@ -1160,24 +1167,28 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             type="button"
             onClick={() => setAttachment(null)}
             aria-label="Quitar adjunto"
-            className="text-zinc-400 hover:text-white cursor-pointer"
+            className="text-white/55 hover:text-white cursor-pointer"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3 h-3" />
           </button>
         </div>
       )}
 
-      {/* Compact Styled Pill Input Capsule */}
+      {/* Apple Intelligence Illuminated Pill Input Capsule */}
       <form
         onSubmit={handleSubmit}
-        className="flex items-end gap-1 px-1.5 py-1 rounded-[20px] bg-[#141624]/95 border border-white/14 focus-within:border-[#7c5cff]/65 shadow-[0_4px_16px_rgba(0,0,0,0.35)] shrink-0 transition-colors"
+        className={`flex items-end gap-1 px-1 py-0.5 rounded-[18px] bg-[#1c1c1e] border shadow-[0_4px_16px_rgba(0,0,0,0.4)] shrink-0 transition-all ${
+          isGenerating || listening
+            ? 'apple-ai-ring border-transparent'
+            : 'border-white/[0.12] focus-within:border-[#0A84FF]/70'
+        }`}
       >
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
           aria-label="Adjuntar archivo"
           title="Adjuntar o pegar imagen/documento (Ctrl+V)"
-          className="w-7 h-7 rounded-full bg-white/[0.06] hover:bg-white/[0.13] border border-white/8 text-zinc-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          className="w-7 h-7 rounded-full bg-[#2c2c2e] hover:bg-[#3a3a3c] text-white/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
         >
           <Paperclip className="w-3.5 h-3.5" />
         </button>
@@ -1192,6 +1203,17 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             e.target.value = '';
           }}
         />
+        {onOpenOcr && (
+          <button
+            type="button"
+            onClick={onOpenOcr}
+            aria-label="Capturar texto de la pantalla"
+            title="Capturar texto de la pantalla (Ctrl+Alt+T)"
+            className="w-7 h-7 rounded-full bg-[#2c2c2e] hover:bg-[#3a3a3c] text-white/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          >
+            <ScanText className="w-3.5 h-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -1199,9 +1221,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             setTranslateMode(true);
           }}
           title="Traductor instantáneo (o presiona Tab)"
-          className="px-2 h-7 rounded-full bg-white/[0.06] hover:bg-white/[0.13] border border-white/8 text-zinc-200 hover:text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+          className="px-2 h-7 rounded-full bg-[#2c2c2e] hover:bg-[#3a3a3c] text-white/85 hover:text-white text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
         >
-          <Languages className="w-3 h-3 text-[#8b74ff]" />
+          <Languages className="w-3 h-3 text-[#64D2FF]" />
           <span>Tab</span>
         </button>
         <textarea
@@ -1216,6 +1238,12 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={handlePaste}
+          onFocus={(e) => {
+            const el = e.currentTarget;
+            window.setTimeout(() => {
+              el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            }, 90);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Tab') {
               e.preventDefault();
@@ -1239,7 +1267,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             }
           }}
           placeholder={`Pregúntale a ${assistantName}...`}
-          className="flex-1 bg-transparent px-2 py-1 text-[11.5px] text-white placeholder:text-zinc-500 focus:outline-none resize-none leading-snug max-h-[62px] overflow-y-auto"
+          className="ios-scroll-area flex-1 bg-transparent px-1.5 py-1 text-[11px] text-white placeholder:text-white/35 focus:outline-none resize-none leading-snug max-h-[42px] overflow-y-auto"
         />
         {onToggleMic && (
           <button
@@ -1249,8 +1277,8 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             title={listening ? 'Escuchando...' : 'Hablar con AENZORIA'}
             className={`w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer shrink-0 ${
               listening
-                ? 'bg-[#ff4d6d] text-white shadow-[0_0_12px_rgba(255,77,109,0.65)] animate-pulse'
-                : 'bg-white/[0.06] hover:bg-white/[0.13] border border-white/8 text-zinc-200 hover:text-white'
+                ? 'bg-[#FF375F] text-white shadow-[0_0_12px_rgba(255,55,95,0.65)] animate-pulse'
+                : 'bg-[#2c2c2e] hover:bg-[#3a3a3c] text-white/80 hover:text-white'
             }`}
           >
             <Mic className="w-3.5 h-3.5" />
@@ -1262,7 +1290,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           title={isGenerating ? 'Detener respuesta' : 'Enviar (Enter)'}
           className="w-7 h-7 rounded-full text-white flex items-center justify-center transition-transform active:scale-95 cursor-pointer shrink-0 shadow-sm"
           style={{
-            backgroundColor: isGenerating ? '#ef4444' : accent,
+            backgroundColor: isGenerating ? '#FF3B30' : '#0A84FF',
           }}
         >
           {isGenerating ? (

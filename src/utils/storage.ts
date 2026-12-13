@@ -101,6 +101,67 @@ export function mergeConfig(parsed: Partial<AenzoriaConfig>): AenzoriaConfig {
     merged._hoverCloseMigrated = true;
   }
 
+  if (!parsed._iosDotsDefaultMigrated) {
+    merged.page_icons = false;
+    merged.open_mode = 'Click';
+    merged.notch_shadow = false;
+    merged._iosDotsDefaultMigrated = true;
+  }
+
+  if (!parsed._videoLayoutMigrated) {
+    merged.style = 'Classic';
+    merged.offset_y = 0;
+    merged.surface_theme = 'obsidian';
+    merged.glass = false;
+    merged.glass_tint = 0;
+    merged.opacity = 100;
+    merged.page_icons = false;
+    merged.open_mode = 'Hover';
+    merged.auto_close = true;
+    merged.close_ms = 220;
+    merged.notch_shadow = false;
+    merged._videoLayoutMigrated = true;
+    merged._nusaHoverMigrated = true;
+  }
+
+  if (!parsed._nusaHoverMigrated) {
+    merged.open_mode = 'Hover';
+    merged.auto_close = true;
+    merged.close_ms = 220;
+    merged._nusaHoverMigrated = true;
+  }
+
+  if (!parsed._nusaDockV2Migrated) {
+    merged.page_icons = true;
+    const enabledById = new Map(merged.pages.map((p) => [p.id, p.on]));
+    merged.pages = DEFAULT_PAGE_IDS.map((id) => ({
+      id,
+      on: enabledById.get(id) ?? true,
+    }));
+    merged._nusaDockV2Migrated = true;
+  }
+
+  if (!parsed._nusaCompact85Migrated) {
+    merged.notch_scale = '85%';
+    merged.open_mode = 'Hover';
+    merged.auto_close = true;
+    merged.close_ms = 220;
+    merged._nusaCompact85Migrated = true;
+  }
+
+  if (!parsed._nusaCleanDotsV3Migrated) {
+    merged.style = 'Classic';
+    merged.offset_y = 0;
+    merged.surface_theme = 'obsidian';
+    merged.notch_shadow = false;
+    merged._nusaCleanDotsV3Migrated = true;
+  }
+
+  if (!parsed._nusaDockIconsV4Migrated) {
+    merged.page_icons = true;
+    merged._nusaDockIconsV4Migrated = true;
+  }
+
   if (!merged.spotify_client_id || !merged.spotify_client_id.trim()) {
     merged.spotify_client_id = DEFAULT_CONFIG.spotify_client_id;
   }
@@ -163,6 +224,12 @@ export function loadConfig(): AenzoriaConfig {
         _cleanPlayerMigrated: true,
         _dock9Migrated: true,
         _hoverCloseMigrated: true,
+        _iosDotsDefaultMigrated: true,
+        _videoLayoutMigrated: true,
+        _nusaHoverMigrated: true,
+        _nusaDockV2Migrated: true,
+        _nusaCompact85Migrated: true,
+        _nusaCleanDotsV3Migrated: true,
       };
     }
     const parsed = JSON.parse(raw) as Partial<AenzoriaConfig>;
@@ -175,6 +242,12 @@ export function loadConfig(): AenzoriaConfig {
       _cleanPlayerMigrated: true,
       _dock9Migrated: true,
       _hoverCloseMigrated: true,
+      _iosDotsDefaultMigrated: true,
+      _videoLayoutMigrated: true,
+      _nusaHoverMigrated: true,
+      _nusaDockV2Migrated: true,
+      _nusaCompact85Migrated: true,
+      _nusaCleanDotsV3Migrated: true,
     };
   }
 }
